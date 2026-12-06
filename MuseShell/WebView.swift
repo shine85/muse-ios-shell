@@ -32,31 +32,29 @@ final class WebViewModel: ObservableObject {
           try {
             const urls = new Set();
             document.querySelectorAll('script[src]').forEach(s => urls.add(s.src));
-            const patterns = {
-              staticBlock: /static\\s*\\{/g,
-              importWith: /\\bwith\\s*\\{\\s*type/g,
-              importAssert: /\\bassert\\s*\\{\\s*type/g,
-              usingDecl: /\\busing\\s+[A-Za-z_$][\\w$]*\\s*=/g,
-              awaitUsing: /\\bawait\\s+using\\s/g,
-              regexVFlag: /\\/(?:\\\\.|[^\\/\\\\\\n])+\\/[a-z]*v[a-z]*/g,
-              importMetaResolve: /import\\.meta\\.resolve/g,
-              duplicateNamedGroups: /\\(\\?<([A-Za-z_$][\\w$]*)>/g
-            };
+            const tokens = ['import ', 'import(', 'export ', 'static{', 'static {', 'with{', 'with {', 'assert{', 'assert {', 'using ', 'await using', 'import.meta', '#', '?.', '??'];
             const report = [];
             for (const u of urls) {
               try {
                 const t = await (await fetch(u)).text();
+                let parseError = null;
+                try { new Function(t); } catch (e) { parseError = String(e); }
+                if (!parseError) continue;
                 const hits = {};
-                for (const [name, re] of Object.entries(patterns)) {
-                  const found = t.match(re);
-                  if (found) hits[name] = found.slice(0, 3);
+                for (const tok of tokens) {
+                  const idx = t.indexOf(tok);
+                  if (idx >= 0) hits[tok] = t.slice(Math.max(0, idx - 60), idx + 80);
                 }
-                if (Object.keys(hits).length) {
-                  report.push({ url: u.split('/').pop(), size: t.length, hits: hits });
-                }
+                report.push({
+                  url: u.split('/').pop(),
+                  size: t.length,
+                  parseError: parseError,
+                  head: t.slice(0, 300),
+                  hits: hits
+                });
               } catch (e) {}
             }
-            post({ scripts: urls.size, report: report });
+            post({ scripts: urls.size, failing: report });
           } catch (e) {
             post({ error: String(e) });
           }
