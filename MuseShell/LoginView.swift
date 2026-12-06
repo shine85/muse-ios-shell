@@ -43,10 +43,23 @@ struct LoginView: View {
                 }
 
                 if let statusText {
-                    Text(statusText)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                    ScrollView {
+                        Text(statusText)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 240)
                 }
+
+                Button("提取接口名（调试）") {
+                    Task {
+                        busy = true
+                        statusText = await model.extractAuthEndpoints()
+                        busy = false
+                    }
+                }
+                .disabled(busy)
 
                 if !codeSent {
                     Button("发送验证码") {
