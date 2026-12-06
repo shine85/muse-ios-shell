@@ -489,10 +489,9 @@ struct WebView: UIViewRepresentable {
             return null;
           }
           // The sidebar toggles in the DOM on click but renders 0x0 on
-          // iOS 16.2 WebKit (its NAV and container chain all measure
-          // zero). Force the whole zero-size chain to a real size.
-          // Idempotent: repeated calls keep it forced; unforce only
-          // happens on the next overlay tap.
+          // iOS 16.2 WebKit. Try strategies in order and keep the
+          // first one that verifiably makes the nav visible (real
+          // size + hit-test at drawer position lands inside it).
           function forceEl(el, css) {
             window.__shellForced = window.__shellForced || [];
             var entry = null;
@@ -502,40 +501,87 @@ struct WebView: UIViewRepresentable {
             if (!entry) {
               entry = { el: el, orig: el.style.cssText, css: css };
               window.__shellForced.push(entry);
+            } else if (entry.css !== css) {
+              entry.css = css;
             }
-            // React re-renders can wipe inline styles; re-apply if gone.
             if (el.style.cssText.indexOf('2147483646') < 0 && el.style.cssText.indexOf('width:100%') < 0) {
               el.style.cssText = entry.orig + entry.css;
             }
+          }
+          function navVisible(nav) {
+            try {
+              var r = nav.getBoundingClientRect();
+              if (r.width < 40 || r.height < 100) return false;
+              var hit = document.elementFromPoint(Math.min(r.left + 40, 80), 300);
+              return !!hit && (hit === nav || nav.contains(hit));
+            } catch (e) { return false; }
+          }
+          function zeroChain(nav) {
+            var chain = [nav];
+            var p = nav.parentElement;
+            while (p && p !== document.body && chain.length < 8 && p.getBoundingClientRect().width < 40) {
+              chain.push(p);
+              p = p.parentElement;
+            }
+            return chain;
+          }
+          var TOP_CSS = ';display:block !important;position:fixed !important;left:0 !important;top:0 !important;height:100% !important;width:min(85vw,340px) !important;transform:none !important;translate:none !important;scale:none !important;visibility:visible !important;opacity:1 !important;z-index:2147483646 !important;pointer-events:auto !important;';
+          var MID_CSS = ';display:block !important;width:100% !important;height:100% !important;transform:none !important;translate:none !important;scale:none !important;visibility:visible !important;opacity:1 !important;overflow:visible !important;';
+          function strategyA(nav) {
+            var chain = zeroChain(nav);
+            var top = chain[chain.length - 1];
+            forceEl(top, TOP_CSS);
+            for (var c = 0; c < chain.length - 1; c++) forceEl(chain[c], MID_CSS);
+            var q = top.parentElement;
+            while (q && q !== document.body) { q.style.overflow = 'visible'; q = q.parentElement; }
+          }
+          function strategyB(nav) {
+            strategyA(nav);
+            var p = nav.parentElement;
+            while (p && p !== document.body) {
+              forceEl(p, ';transform:none !important;translate:none !important;scale:none !important;overflow:visible !important;visibility:visible !important;opacity:1 !important;');
+              p = p.parentElement;
+            }
+          }
+          function strategyC(nav) {
+            var chain = zeroChain(nav);
+            var top = chain[chain.length - 1];
+            if (!window.__shellMoved) {
+              window.__shellMoved = { el: top, parent: top.parentElement, next: top.nextSibling };
+              document.documentElement.appendChild(top);
+            }
+            forceEl(top, TOP_CSS);
+            for (var c = 0; c < chain.length - 1; c++) forceEl(chain[c], MID_CSS);
           }
           function rescuePanel() {
             try {
               var navs = document.querySelectorAll('nav');
               for (var n = 0; n < navs.length; n++) {
                 var nav = navs[n];
-                if (nav.getBoundingClientRect().width >= 40) continue;
-                // Collect the zero-width ancestor chain above the nav.
-                var chain = [nav];
-                var p = nav.parentElement;
-                while (p && p !== document.body && chain.length < 7 && p.getBoundingClientRect().width < 40) {
-                  chain.push(p);
-                  p = p.parentElement;
+                if (navVisible(nav)) continue;
+                if (nav.getBoundingClientRect().width >= 40 && nav.getBoundingClientRect().height >= 100) continue;
+                var strat = window.__shellStrategy || 'A';
+                if (strat === 'A') {
+                  strategyA(nav);
+                  if (!navVisible(nav)) { window.__shellStrategy = 'B'; strategyB(nav); }
                 }
-                var top = chain[chain.length - 1];
-                forceEl(top, ';display:block !important;position:fixed !important;left:0 !important;top:0 !important;height:100% !important;width:min(85vw,340px) !important;transform:none !important;translate:none !important;visibility:visible !important;opacity:1 !important;z-index:2147483646 !important;pointer-events:auto !important;');
-                for (var c = 0; c < chain.length - 1; c++) {
-                  forceEl(chain[c], ';display:block !important;width:100% !important;height:100% !important;transform:none !important;translate:none !important;scale:none !important;visibility:visible !important;opacity:1 !important;overflow:visible !important;');
+                if (window.__shellStrategy === 'B' && !navVisible(nav)) {
+                  window.__shellStrategy = 'C';
+                  strategyC(nav);
                 }
-                var q = top.parentElement;
-                while (q && q !== document.body) {
-                  q.style.overflow = 'visible';
-                  q = q.parentElement;
+                if (navVisible(nav)) {
+                  (window.__shellErrors = window.__shellErrors || []).push('shell: sidebar rescue strategy ' + window.__shellStrategy + ' verified');
                 }
               }
             } catch (e) {}
           }
           function unforcePanel() {
             try {
+              if (window.__shellMoved) {
+                var mv = window.__shellMoved;
+                if (mv.parent) mv.parent.insertBefore(mv.el, mv.next);
+                window.__shellMoved = null;
+              }
               var list = window.__shellForced || [];
               for (var i = 0; i < list.length; i++) {
                 list[i].el.style.cssText = list[i].orig || '';
