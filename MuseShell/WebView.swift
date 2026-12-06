@@ -516,7 +516,6 @@ struct WebView: UIViewRepresentable {
                 });
                 document.documentElement.appendChild(tap);
               }
-              }
             } catch (e) {}
           }
           fix();
