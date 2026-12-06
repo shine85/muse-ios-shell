@@ -55,6 +55,9 @@ struct ContentView: View {
             .sheet(isPresented: $showDebug) {
                 DebugView(model: model)
             }
+            .sheet(item: $model.shareURL) { url in
+                ShareSheet(items: [url])
+            }
 
             if model.isLoading {
                 ProgressView(value: model.progress)
