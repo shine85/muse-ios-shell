@@ -218,6 +218,106 @@ final class WebViewModel: ObservableObject {
         }
     }
 
+    /// One-shot panel diagnostic: dump storage keys, the nav ancestor
+    /// chain with computed styles and data attributes, panel-ish
+    /// elements, and the menu button state — before and after a click.
+    func panelDiag() {
+        guard let webView else { debugText = "网页还没加载"; return }
+        debugText = "面板诊断中…"
+        let js = """
+        (function() {
+          function post(obj) {
+            try { window.webkit.messageHandlers.shellDebug.postMessage(JSON.stringify(obj, null, 1)); } catch (e) {}
+          }
+          function describe(el) {
+            var r = el.getBoundingClientRect();
+            var cs = getComputedStyle(el);
+            var attrs = {};
+            for (var i = 0; i < el.attributes.length; i++) {
+              var a = el.attributes[i];
+              if (a.name.indexOf('data-') === 0 || a.name === 'aria-expanded' || a.name === 'role' || a.name === 'id') {
+                attrs[a.name] = String(a.value).slice(0, 60);
+              }
+            }
+            return {
+              el: el.tagName + '.' + String(el.className).slice(0, 70),
+              rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+              display: cs.display, position: cs.position,
+              w: cs.width, h: cs.height, flex: cs.flex,
+              transform: cs.transform, translate: cs.translate,
+              vis: cs.visibility, op: cs.opacity, overflow: cs.overflow,
+              z: cs.zIndex, pe: cs.pointerEvents,
+              inline: el.style.cssText.slice(0, 160),
+              attrs: attrs
+            };
+          }
+          function chain(el) {
+            var out = [];
+            var p = el;
+            while (p && p !== document.body && out.length < 10) { out.push(describe(p)); p = p.parentElement; }
+            return out;
+          }
+          function snapshot(label) {
+            var navs = document.querySelectorAll('nav');
+            var panels = document.querySelectorAll('[data-panel], [data-panel-id], [class*="panel"]');
+            var btns = document.querySelectorAll('button');
+            var btn = null;
+            for (var i = 0; i < btns.length; i++) {
+              var t = (btns[i].textContent || '') + '|' + (btns[i].getAttribute('aria-label') || '');
+              if (t.indexOf('聊天') >= 0 || t.indexOf('菜单') >= 0) { btn = btns[i]; break; }
+            }
+            return {
+              label: label,
+              href: location.href,
+              innerW: window.innerWidth, innerH: window.innerHeight,
+              dpr: window.devicePixelRatio,
+              btn: btn ? describe(btn) : null,
+              navCount: navs.length,
+              navChains: Array.prototype.slice.call(navs, 0, 3).map(chain),
+              panels: Array.prototype.slice.call(panels, 0, 8).map(describe)
+            };
+          }
+          function storageDump() {
+            var out = { local: {}, session: {} };
+            try {
+              for (var i = 0; i < localStorage.length; i++) {
+                var k = localStorage.key(i);
+                out.local[k] = String(localStorage.getItem(k)).slice(0, 200);
+              }
+            } catch (e) {}
+            try {
+              for (var j = 0; j < sessionStorage.length; j++) {
+                var k2 = sessionStorage.key(j);
+                out.session[k2] = String(sessionStorage.getItem(k2)).slice(0, 200);
+              }
+            } catch (e) {}
+            return out;
+          }
+          try {
+            var before = snapshot('before');
+            var btns2 = document.querySelectorAll('button');
+            var target = null;
+            for (var i = 0; i < btns2.length; i++) {
+              var t2 = (btns2[i].textContent || '') + '|' + (btns2[i].getAttribute('aria-label') || '');
+              if (t2.indexOf('聊天') >= 0 || t2.indexOf('菜单') >= 0) { target = btns2[i]; break; }
+            }
+            if (target) { try { target.click(); } catch (e) {} }
+            setTimeout(function() {
+              post({ storage: storageDump(), before: before, after: snapshot('after') });
+            }, 1000);
+          } catch (e) {
+            post({ error: String(e) });
+          }
+          return 'started';
+        })();
+        """
+        webView.evaluateJavaScript(js) { [weak self] _, error in
+            if let error {
+                Task { @MainActor in self?.debugText = "启动面板诊断失败：\(error.localizedDescription)" }
+            }
+        }
+    }
+
     /// Debug helper: for chunks named in captured errors, fetch them and
     /// report named-capture-group contexts (duplicate names / v flag are
     /// unsupported on iOS 16.2 and fail the whole chunk parse).
