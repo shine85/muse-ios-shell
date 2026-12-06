@@ -722,7 +722,15 @@ struct WebView: UIViewRepresentable {
                   var hr = ha.getBoundingClientRect();
                   var hcs = getComputedStyle(ha);
                   if ((hcs.position === 'absolute' || hcs.position === 'fixed') && hr.width >= window.innerWidth - 2) {
-                    ha.style.transform = vv.offsetTop > 0 ? 'translateY(' + Math.round(vv.offsetTop) + 'px)' : '';
+                    if (vv.height < window.innerHeight - 100) {
+                      ha.style.transform = 'translateY(' + Math.round(vv.offsetTop) + 'px)';
+                      ha.style.opacity = '1';
+                      ha.style.visibility = 'visible';
+                    } else {
+                      ha.style.transform = 'none';
+                      ha.style.opacity = '';
+                      ha.style.visibility = '';
+                    }
                     break;
                   }
                   ha = ha.parentElement;
@@ -1247,6 +1255,7 @@ struct WebView: UIViewRepresentable {
                 guard let self, let wv = self.observedWebView else { return }
                 wv.scrollView.contentInset.bottom = 0
                 wv.scrollView.verticalScrollIndicatorInsets.bottom = 0
+                wv.evaluateJavaScript("window.dispatchEvent(new Event('resize')); if(window.visualViewport){window.visualViewport.dispatchEvent(new Event('resize'));}", completionHandler: nil)
             })
             progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
                 Task { @MainActor in
