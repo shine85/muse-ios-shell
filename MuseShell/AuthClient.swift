@@ -39,6 +39,11 @@ final class AuthClient {
         let hasMuseAccount: Bool
     }
 
+    enum VerifyOutcome {
+        case loggedIn(diagnostic: String)
+        case twoFactorRequired(methods: String, diagnostic: String)
+    }
+
     // MARK: - Public flow
 
     /// Step 1: bootstrap cookies + CSRF, then ask the server to send a code.
@@ -57,7 +62,7 @@ final class AuthClient {
     /// Step 2: submit the code; on success exchange the Meta session and
     /// sync cookies into the web view. Returns a diagnostic summary
     /// (response keys and cookie names only, never values).
-    func verifyCode(identifier: String, code: String) async throws -> String {
+    func verifyCode(identifier: String, code: String) async throws -> VerifyOutcome {
         await syncCookiesFromWebView()
         let json = try await confirmOTP(code: code)
         var notes: [String] = []
@@ -65,6 +70,45 @@ final class AuthClient {
         if let state = json["registration_state"] as? String {
             notes.append("registration_state=\(state)")
         }
+        if (json["registration_state"] as? String) == "two_factor_required" {
+            let methods = Self.describe(json["two_factor_methods"])
+            notes.append("two_factor_methods=\(methods)")
+            notes.append("two_factor_required=\(Self.describe(json["two_factor_required"]))")
+            return .twoFactorRequired(methods: methods, diagnostic: notes.joined(separator: "\n"))
+        }
+        let diagnostic = try await finishLogin(from: json, notes: &notes)
+        return .loggedIn(diagnostic: diagnostic)
+    }
+
+    /// Step 3 (only when the account has 2FA): submit the second-factor code.
+    func verifyTwoFactor(code: String) async throws -> String {
+        await syncCookiesFromWebView()
+        var notes: [String] = []
+        // Endpoint name follows this API family's confirm-* convention;
+        // try the plausible body shapes and report each attempt.
+        let attempts: [(String, [String: Any])] = [
+            ("/api/auth/native/confirm-two-factor", ["code": code, "remember_device": true]),
+            ("/api/auth/native/confirm-two-factor", ["two_factor_code": code, "remember_device": true]),
+            ("/api/auth/native/confirm-two-factor", ["otp_code": code, "remember_device": true]),
+        ]
+        var lastError: Error?
+        for (path, body) in attempts {
+            do {
+                let json = try await postJSON(path: path, body: body, includeCSRF: true)
+                notes.append("\(path) 字段: \(json.keys.sorted().joined(separator: ","))")
+                if let state = json["registration_state"] as? String {
+                    notes.append("registration_state=\(state)")
+                }
+                return try await finishLogin(from: json, notes: &notes)
+            } catch {
+                lastError = error
+                notes.append("\(path) \(body.keys.sorted().joined(separator: ",")) -> \(error.localizedDescription)")
+            }
+        }
+        throw AuthError.message(notes.joined(separator: "\n") + "\n最后错误: \(lastError?.localizedDescription ?? "未知")")
+    }
+
+    private func finishLogin(from json: [String: Any], notes: inout [String]) async throws -> String {
         if let session = json["auth_meta_session"] as? [String: Any],
            let token = session["frl_access_token"] as? String {
             let status = try await bootstrap(frlAccessToken: token)
@@ -81,6 +125,15 @@ final class AuthClient {
         let (_, sessionHTTP) = try await get(baseURL.appendingPathComponent("/api/session"))
         notes.append("/api/session HTTP \(sessionHTTP.statusCode)")
         return notes.joined(separator: "\n")
+    }
+
+    private static func describe(_ value: Any?) -> String {
+        guard let value else { return "无" }
+        if let data = try? JSONSerialization.data(withJSONObject: value),
+           let text = String(data: data, encoding: .utf8) {
+            return String(text.prefix(300))
+        }
+        return String(describing: value)
     }
 
     /// Copy every cookie from the URLSession storage into the web view store.
@@ -126,20 +179,21 @@ final class AuthClient {
     }
 
     private func confirmOTP(code: String) async throws -> [String: Any] {
+        let body: [String: Any] = ["otp_code": code,
+                                   "remember_device": true,
+                                   "return_to": "/",
+                                   "security_key_related_origins": false,
+                                   "supports_muse_link_transparency": true]
         do {
             return try await postJSON(path: "/api/auth/native/confirm-otp",
-                                      body: ["otp_code": code,
-                                             "remember_device": true,
-                                             "supports_muse_link_transparency": true],
+                                      body: body,
                                       includeCSRF: true)
         } catch let error as AuthError {
             // CSRF self-heal: restart once and retry (documented behavior).
             if case .message(let text) = error, text.contains("csrfFailed") {
                 try await restart()
                 return try await postJSON(path: "/api/auth/native/confirm-otp",
-                                          body: ["otp_code": code,
-                                                 "remember_device": true,
-                                                 "supports_muse_link_transparency": true],
+                                          body: body,
                                           includeCSRF: true)
             }
             throw error
