@@ -836,15 +836,16 @@ struct WebView: UIViewRepresentable {
                   frames[fi].dataset.shellKey = fKey;
                   (window.__shellErrors = window.__shellErrors || []).push('shell: frame[' + fi + '] fcw=' + fcw + ' visibleW=' + visibleW + ' ' + fWhy);
                 }
-                if (!fHandled && fcw > visibleW + 4 && !frames[fi].dataset.shellScaled) {
+                if (!fHandled && fcw >= 100 && !frames[fi].dataset.shellScaled) {
                   frames[fi].dataset.shellScaled = '1';
-                  var fScale = visibleW / fcw;
+                  var fLayoutW = 1024;
+                  var fScale = fcw / fLayoutW;
                   var fch = frames[fi].clientHeight;
-                  frames[fi].style.width = fcw + 'px';
+                  frames[fi].style.width = fLayoutW + 'px';
                   if (fch > 0) frames[fi].style.height = Math.round(fch / fScale) + 'px';
                   frames[fi].style.transform = 'scale(' + fScale.toFixed(3) + ')';
                   frames[fi].style.transformOrigin = 'top left';
-                  (window.__shellErrors = window.__shellErrors || []).push('shell: iframe transform fcw=' + fcw + ' visibleW=' + visibleW + ' scale=' + fScale.toFixed(3));
+                  (window.__shellErrors = window.__shellErrors || []).push('shell: iframe xorigin fit fcw=' + fcw + ' layoutW=' + fLayoutW + ' scale=' + fScale.toFixed(3));
                 }
               }
               var viewers = document.querySelectorAll('[class*="viewer"], [class*="preview"], [class*="artifact"], [data-testid*="artifact"], [data-testid*="preview"]');
