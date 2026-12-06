@@ -752,28 +752,6 @@ struct WebView: UIViewRepresentable {
               }, 400);
             } catch (err) {}
           }, true);
-          var tsX = 0, tsY = 0, tsT = 0, tsInDock = false;
-          document.addEventListener('touchstart', function(e) {
-            try {
-              var t = e.touches[0];
-              tsX = t.clientX; tsY = t.clientY; tsT = Date.now();
-              var dock = document.querySelector('[data-hatch-dock]');
-              tsInDock = !!(dock && dock.contains(e.target));
-            } catch (err) {}
-          }, { passive: true });
-          document.addEventListener('touchend', function(e) {
-            try {
-              var t = e.changedTouches[0];
-              var dx = t.clientX - tsX, dy = Math.abs(t.clientY - tsY);
-              if (Date.now() - tsT > 600 || dy > 60) return;
-              if (tsX < 28 && dx > 70 && !dockOpen()) {
-                var b = findMenuBtn();
-                if (b) tapBtn(b);
-              } else if (tsInDock && dx < -70 && dockOpen()) {
-                closeDock();
-              }
-            } catch (err) {}
-          }, { passive: true });
           fix();
           setInterval(fix, 800);
         })();
