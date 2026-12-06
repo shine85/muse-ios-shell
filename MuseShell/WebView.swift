@@ -764,6 +764,17 @@ struct WebView: UIViewRepresentable {
                 }
               }
               var frames = document.querySelectorAll('iframe');
+              if (frames.length && !window.__shellFrameLogged) {
+                window.__shellFrameLogged = true;
+                var fInfo = [];
+                for (var fj = 0; fj < frames.length; fj++) {
+                  var fsrc = frames[fj].getAttribute('src') || '';
+                  var facc = 'no';
+                  try { facc = frames[fj].contentDocument ? 'yes' : 'null'; } catch (e) { facc = 'xorigin'; }
+                  fInfo.push('src=' + fsrc.slice(0, 60) + ' access=' + facc + ' w=' + frames[fj].clientWidth);
+                }
+                (window.__shellErrors = window.__shellErrors || []).push('shell: iframes: ' + fInfo.join(' | '));
+              }
               for (var fi = 0; fi < frames.length; fi++) {
                 try {
                   var fdoc = frames[fi].contentDocument;
@@ -835,6 +846,7 @@ struct WebView: UIViewRepresentable {
               var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
               if (!a) return;
               var href = a.getAttribute('href') || '';
+              (window.__shellErrors = window.__shellErrors || []).push('shell: download click href=' + href.slice(0, 60) + ' name=' + (a.getAttribute('download') || ''));
               if (href.indexOf('blob:') !== 0) return;
               e.preventDefault();
               e.stopPropagation();
