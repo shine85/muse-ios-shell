@@ -488,47 +488,56 @@ struct WebView: UIViewRepresentable {
             }
             return null;
           }
-          // The sidebar panel toggles in the DOM on click but renders
-          // collapsed/off-screen on iOS 16.2 WebKit. Force it visible.
+          // The sidebar toggles in the DOM on click but renders 0x0 on
+          // iOS 16.2 WebKit (its NAV and container chain all measure
+          // zero). Force the whole zero-size chain to a real size.
           // Idempotent: repeated calls keep it forced; unforce only
           // happens on the next overlay tap.
+          function forceEl(el, css) {
+            window.__shellForced = window.__shellForced || [];
+            for (var i = 0; i < window.__shellForced.length; i++) {
+              if (window.__shellForced[i].el === el) return;
+            }
+            window.__shellForced.push({ el: el, orig: el.style.cssText });
+            el.style.cssText += css;
+          }
           function rescuePanel() {
             try {
-              var set = [];
-              var cands = document.querySelectorAll('[class*="panel"], [class*="sidebar"], [class*="drawer"], aside, [data-panel], [data-panel-id], [role="complementary"]');
-              for (var i = 0; i < cands.length; i++) set.push(cands[i]);
-              var handles = document.querySelectorAll('[class*="edge-handle"]');
-              for (var h = 0; h < handles.length; h++) {
-                if (handles[h].parentElement) set.push(handles[h].parentElement);
-              }
-              for (var j = 0; j < set.length; j++) {
-                var el = set[j];
-                var cn = String(el.className);
-                if (cn.indexOf('edge-handle') >= 0) continue;
-                if (window.__shellPanelForced === el) continue;
-                var r = el.getBoundingClientRect();
-                var cs = getComputedStyle(el);
-                var broken = r.width < 40 || cs.visibility === 'hidden' || cs.opacity === '0' ||
-                             cs.display === 'none' || (cs.transform && cs.transform !== 'none');
-                if (!broken) continue;
-                window.__shellPanelOrig = el.style.cssText;
-                window.__shellPanelForced = el;
-                el.style.cssText += ';display:block !important;position:fixed !important;left:0 !important;top:0 !important;height:100% !important;width:min(85vw,340px) !important;transform:none !important;translate:none !important;visibility:visible !important;opacity:1 !important;z-index:2147483646 !important;pointer-events:auto !important;';
-                var p = el.parentElement;
-                while (p && p !== document.body) {
-                  p.style.overflow = 'visible';
+              var navs = document.querySelectorAll('nav');
+              for (var n = 0; n < navs.length; n++) {
+                var nav = navs[n];
+                if (nav.getBoundingClientRect().width >= 40) continue;
+                // Collect the zero-width ancestor chain above the nav.
+                var chain = [nav];
+                var p = nav.parentElement;
+                while (p && p !== document.body && chain.length < 7 && p.getBoundingClientRect().width < 40) {
+                  chain.push(p);
                   p = p.parentElement;
+                }
+                var top = chain[chain.length - 1];
+                forceEl(top, ';display:block !important;position:fixed !important;left:0 !important;top:0 !important;height:100% !important;width:min(85vw,340px) !important;transform:none !important;translate:none !important;visibility:visible !important;opacity:1 !important;z-index:2147483646 !important;pointer-events:auto !important;');
+                for (var c = 0; c < chain.length - 1; c++) {
+                  forceEl(chain[c], ';width:100% !important;height:100% !important;visibility:visible !important;opacity:1 !important;');
+                }
+                var q = top.parentElement;
+                while (q && q !== document.body) {
+                  q.style.overflow = 'visible';
+                  q = q.parentElement;
                 }
               }
             } catch (e) {}
           }
           function unforcePanel() {
             try {
-              if (window.__shellPanelForced) {
-                window.__shellPanelForced.style.cssText = window.__shellPanelOrig || '';
-                window.__shellPanelForced = null;
+              var list = window.__shellForced || [];
+              for (var i = 0; i < list.length; i++) {
+                list[i].el.style.cssText = list[i].orig || '';
               }
+              window.__shellForced = [];
             } catch (e) {}
+          }
+          function panelForced() {
+            return !!(window.__shellForced && window.__shellForced.length);
           }
           function fix() {
             try {
@@ -545,7 +554,7 @@ struct WebView: UIViewRepresentable {
                 tap.style.cssText = 'position:fixed;left:0;top:0;width:110px;height:60px;z-index:2147483647;background:transparent;';
                 tap.addEventListener('click', function() {
                   var b2 = findMenuBtn();
-                  if (window.__shellPanelForced) {
+                  if (panelForced()) {
                     unforcePanel();
                     if (b2) b2.click();
                   } else {
