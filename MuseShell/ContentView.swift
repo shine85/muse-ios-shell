@@ -4,6 +4,7 @@ struct ContentView: View {
     @StateObject private var model = WebViewModel()
     @State private var showCookieImport = false
     @State private var showLogin = false
+    @State private var showDebug = false
     private let homeURL = URL(string: "https://muse.ai")!
 
     var body: some View {
@@ -18,6 +19,7 @@ struct ContentView: View {
                     Menu {
                         Button("原生登录") { showLogin = true }
                         Button("导入登录 Cookie") { showCookieImport = true }
+                        Button("页面错误（调试）") { showDebug = true }
                     } label: {
                         Image(systemName: "gearshape.fill")
                             .font(.system(size: 18))
@@ -33,6 +35,9 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showLogin) {
                 LoginView(model: model)
+            }
+            .sheet(isPresented: $showDebug) {
+                DebugView(model: model)
             }
 
             if model.isLoading {
@@ -104,6 +109,34 @@ struct CookieImportView: View {
                     Button("关闭") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+struct DebugView: View {
+    @ObservedObject var model: WebViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = "读取中…"
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(text)
+                    .font(.system(.footnote, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+            .navigationTitle("页面错误")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    Button("刷新") { Task { text = await model.pageErrors() } }
+                }
+            }
+            .task { text = await model.pageErrors() }
         }
     }
 }
