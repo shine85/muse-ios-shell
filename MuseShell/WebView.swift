@@ -617,6 +617,12 @@ struct WebView: UIViewRepresentable {
           }
           function fix() {
             try {
+              if (!document.getElementById('shellDockCss')) {
+                var st = document.createElement('style');
+                st.id = 'shellDockCss';
+                st.textContent = '[data-hatch-dock]{display:flex !important;}';
+                document.documentElement.appendChild(st);
+              }
               var btn = findMenuBtn();
               if (btn) {
                 var cs = getComputedStyle(btn);
