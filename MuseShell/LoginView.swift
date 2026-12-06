@@ -79,9 +79,16 @@ struct LoginView: View {
         busy = true
         statusText = nil
         do {
-            try await AuthClient.shared.requestCode(identifier: identifier.trimmingCharacters(in: .whitespaces))
+            let result = try await AuthClient.shared.requestCode(identifier: identifier.trimmingCharacters(in: .whitespaces))
             codeSent = true
-            statusText = "验证码已发送"
+            var note = "验证码已发送"
+            if result.passwordLoginAvailable {
+                note += "（此账号可密码登录，先试验证码）"
+            }
+            if !result.hasMuseAccount {
+                note += "（服务器说此账号尚无 Muse 账号）"
+            }
+            statusText = note
         } catch {
             statusText = "发送失败：\(error.localizedDescription)"
         }
