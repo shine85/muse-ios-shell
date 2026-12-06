@@ -25,7 +25,7 @@ final class WebViewModel: ObservableObject {
         guard let webView else { debugText = "网页还没加载"; return }
         debugText = "扫描中…"
         let js = """
-        (async function() {
+        (function() { (async function() {
           function post(obj) {
             try { window.webkit.messageHandlers.shellDebug.postMessage(JSON.stringify(obj, null, 1)); } catch (e) {}
           }
@@ -58,7 +58,7 @@ final class WebViewModel: ObservableObject {
           } catch (e) {
             post({ error: String(e) });
           }
-        })();
+        })(); return 'started'; })();
         """
         webView.evaluateJavaScript(js) { [weak self] _, error in
             if let error {
@@ -119,6 +119,7 @@ final class WebViewModel: ObservableObject {
               for (var m = 0; m < ks.length; m++) if (ks[m].indexOf('__reactProps') === 0) { reactProps++; break; }
             }
             post({
+              errors: window.__shellErrors || [],
               ready: document.readyState,
               turbopack: typeof globalThis.TURBOPACK + '/' + (Array.isArray(globalThis.TURBOPACK) ? globalThis.TURBOPACK.length : '-'),
               turbopackKeys: globalThis.TURBOPACK ? Object.keys(globalThis.TURBOPACK).slice(0, 10) : null,
@@ -160,7 +161,7 @@ final class WebViewModel: ObservableObject {
         guard let webView else { debugText = "网页还没加载"; return }
         debugText = "查正则中…"
         let js = """
-        (async function() {
+        (function() { (async function() {
           function post(obj) {
             try { window.webkit.messageHandlers.shellDebug.postMessage(JSON.stringify(obj, null, 1)); } catch (e) {}
           }
@@ -250,7 +251,7 @@ final class WebViewModel: ObservableObject {
           } catch (e) {
             post({ error: String(e) });
           }
-        })();
+        })(); return 'started'; })();
         """
         webView.evaluateJavaScript(js) { [weak self] _, error in
             if let error {
