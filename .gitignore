@@ -1,0 +1,14 @@
+# Xcode
+*.xcodeproj/
+build/
+DerivedData/
+*.ipa
+*.dSYM.zip
+*.xcarchive
+
+# macOS
+.DS_Store
+
+# SwiftPM / CocoaPods (unused, kept for safety)
+.build/
+Pods/
