@@ -575,46 +575,24 @@ struct WebView: UIViewRepresentable {
         let userScript = WKUserScript(source: autofillSync, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
         config.userContentController.addUserScript(userScript)
 
-        // The top-left menu button renders with pointer-events:none on
-        // iOS 16.2 WebKit (its handler works via synthetic click, real
-        // touches fall through to the content below). Force it back on.
+        // The top-left chat-switcher button renders with
+        // pointer-events:none on iOS 16.2 WebKit (its handler works
+        // via synthetic click, real touches fall through). Force it
+        // back on, and forward taps from a transparent overlay in
+        // case the header sits under the chat layer. The button is
+        // a popover trigger (data-slot="popover-anchor"); the
+        // desktop dock sidebar is display:none below the md
+        // breakpoint by design, so do NOT try to force it visible.
         let menuPointerFix = """
         (function() {
           function findMenuBtn() {
-            var bs = document.querySelectorAll('button');
+            var bs = document.querySelectorAll('button[data-testid="hatch-chat-switcher-trigger"], button');
             for (var i = 0; i < bs.length; i++) {
               var t = (bs[i].textContent || '') + '|' + (bs[i].getAttribute('aria-label') || '');
-              if (t.indexOf('聊天') >= 0 || t.indexOf('菜单') >= 0 || t.indexOf('menu') >= 0) return bs[i];
+              if (bs[i].getAttribute('data-testid') === 'hatch-chat-switcher-trigger' ||
+                  t.indexOf('聊天') >= 0 || t.indexOf('菜单') >= 0 || t.indexOf('menu') >= 0) return bs[i];
             }
             return null;
-          }
-          // The sidebar toggles in the DOM on click but renders 0x0 on
-          // iOS 16.2 WebKit. Try strategies in order and keep the
-          // first one that verifiably makes the nav visible (real
-          // size + hit-test at drawer position lands inside it).
-          function forceEl(el, css) {
-            window.__shellForced = window.__shellForced || [];
-            var entry = null;
-            for (var i = 0; i < window.__shellForced.length; i++) {
-              if (window.__shellForced[i].el === el) { entry = window.__shellForced[i]; break; }
-            }
-            if (!entry) {
-              entry = { el: el, orig: el.style.cssText, css: css };
-              window.__shellForced.push(entry);
-            } else if (entry.css !== css) {
-              entry.css = css;
-            }
-            if (el.style.cssText.indexOf('2147483646') < 0 && el.style.cssText.indexOf('width:100%') < 0) {
-              el.style.cssText = entry.orig + entry.css;
-            }
-          }
-          function navVisible(nav) {
-            try {
-              var r = nav.getBoundingClientRect();
-              if (r.width < 40 || r.height < 100) return false;
-              var hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(300, r.height / 2));
-              return !!hit && (hit === nav || nav.contains(hit));
-            } catch (e) { return false; }
           }
           function tapBtn(btn) {
             try {
@@ -626,115 +604,8 @@ struct WebView: UIViewRepresentable {
               btn.click();
             } catch (e) { try { btn.click(); } catch (e2) {} }
           }
-          function zeroChain(nav) {
-            var chain = [nav];
-            var p = nav.parentElement;
-            while (p && p !== document.body && chain.length < 8 && p.getBoundingClientRect().width < 40) {
-              chain.push(p);
-              p = p.parentElement;
-            }
-            return chain;
-          }
-          var TOP_CSS = ';display:block !important;position:fixed !important;left:0 !important;top:0 !important;height:100% !important;width:min(85vw,340px) !important;transform:none !important;translate:none !important;scale:none !important;visibility:visible !important;opacity:1 !important;z-index:2147483646 !important;pointer-events:none !important;';
-          var MID_CSS = ';display:block !important;width:100% !important;height:100% !important;transform:none !important;translate:none !important;scale:none !important;visibility:visible !important;opacity:1 !important;overflow:visible !important;pointer-events:auto !important;';
-          function forceInner(nav) {
-            try {
-              var els = nav.querySelectorAll('*');
-              var count = 0;
-              for (var i = 0; i < els.length && count < 20; i++) {
-                var r = els[i].getBoundingClientRect();
-                if (r.width < 40 && r.height > 100) { forceEl(els[i], MID_CSS); count++; }
-              }
-            } catch (e) {}
-          }
-          function strategyA(nav) {
-            var chain = zeroChain(nav);
-            var top = chain[chain.length - 1];
-            forceEl(top, TOP_CSS);
-            for (var c = 0; c < chain.length - 1; c++) forceEl(chain[c], MID_CSS);
-            forceInner(nav);
-            var q = top.parentElement;
-            while (q && q !== document.body) { q.style.overflow = 'visible'; q = q.parentElement; }
-          }
-          function strategyB(nav) {
-            strategyA(nav);
-            var p = nav.parentElement;
-            while (p && p !== document.body) {
-              forceEl(p, ';transform:none !important;translate:none !important;scale:none !important;filter:none !important;backdrop-filter:none !important;will-change:auto !important;contain:none !important;content-visibility:visible !important;clip-path:none !important;mix-blend-mode:normal !important;isolation:auto !important;overflow:visible !important;visibility:visible !important;opacity:1 !important;');
-              p = p.parentElement;
-            }
-          }
-          function strategyC(nav) {
-            var chain = zeroChain(nav);
-            var top = chain[chain.length - 1];
-            if (!window.__shellMoved) {
-              window.__shellMoved = { el: top, parent: top.parentElement, next: top.nextSibling };
-              document.documentElement.appendChild(top);
-            }
-            forceEl(top, TOP_CSS);
-            for (var c = 0; c < chain.length - 1; c++) forceEl(chain[c], MID_CSS);
-            forceInner(nav);
-          }
-          function rescuePanel() {
-            try {
-              var navs = document.querySelectorAll('nav');
-              for (var n = 0; n < navs.length; n++) {
-                var nav = navs[n];
-                if (navVisible(nav)) continue;
-                if (nav.getBoundingClientRect().width >= 40 && nav.getBoundingClientRect().height >= 100) continue;
-                var strat = window.__shellStrategy || 'A';
-                if (strat === 'A') {
-                  strategyA(nav);
-                  if (!navVisible(nav)) { strat = 'B'; window.__shellStrategy = 'B'; strategyB(nav); }
-                }
-                if (strat === 'B' && !navVisible(nav)) {
-                  strat = 'C'; window.__shellStrategy = 'C'; strategyC(nav);
-                }
-                if (strat === 'C') {
-                  strategyC(nav);
-                }
-                if (navVisible(nav)) {
-                  (window.__shellErrors = window.__shellErrors || []).push('shell: sidebar rescue strategy ' + window.__shellStrategy + ' verified');
-                }
-              }
-            } catch (e) {}
-          }
-          function unforcePanel() {
-            try {
-              if (window.__shellMoved) {
-                var mv = window.__shellMoved;
-                if (mv.parent) mv.parent.insertBefore(mv.el, mv.next);
-                window.__shellMoved = null;
-              }
-              var list = window.__shellForced || [];
-              for (var i = 0; i < list.length; i++) {
-                list[i].el.style.cssText = list[i].orig || '';
-              }
-              window.__shellForced = [];
-            } catch (e) {}
-          }
-          function panelForced() {
-            return !!(window.__shellForced && window.__shellForced.length);
-          }
           function fix() {
             try {
-              // If the app navigated (chat switch) or React detached
-              // our forced nodes, hand control back to the app.
-              if (panelForced()) {
-                var detached = false;
-                var list = window.__shellForced || [];
-                for (var d = 0; d < list.length; d++) {
-                  if (!document.contains(list[d].el)) { detached = true; break; }
-                }
-                if (detached) {
-                  window.__shellForced = [];
-                  window.__shellMoved = null;
-                  window.__shellWantOpen = false;
-                } else if (window.__shellWantOpen) {
-                  window.__shellHref = location.href;
-                  rescuePanel();
-                }
-              }
               var btn = findMenuBtn();
               if (btn) {
                 var cs = getComputedStyle(btn);
@@ -748,41 +619,11 @@ struct WebView: UIViewRepresentable {
                 tap.style.cssText = 'position:fixed;left:0;top:0;width:110px;height:60px;z-index:2147483647;background:transparent;';
                 tap.addEventListener('click', function() {
                   var now = Date.now();
-                  if (window.__shellLastTap && now - window.__shellLastTap < 1200) return;
+                  if (window.__shellLastTap && now - window.__shellLastTap < 600) return;
                   window.__shellLastTap = now;
                   var b2 = findMenuBtn();
-                  var nav = document.querySelector('nav');
-                  if (nav && navVisible(nav)) {
-                    window.__shellWantOpen = false;
-                    unforcePanel();
-                    if (b2) tapBtn(b2);
-                  } else if (nav) {
-                    // App thinks it's open but it isn't visible: just rescue.
-                    window.__shellWantOpen = true;
-                    rescuePanel();
-                  } else {
-                    window.__shellWantOpen = true;
-                    window.__shellHref = location.href;
-                    if (b2) tapBtn(b2);
-                    setTimeout(rescuePanel, 300);
-                    setTimeout(rescuePanel, 900);
-                  }
+                  if (b2) tapBtn(b2);
                 });
-                if (!window.__shellDismissBound) {
-                  window.__shellDismissBound = true;
-                  document.addEventListener('click', function(ev) {
-                    try {
-                      if (!panelForced()) return;
-                      var nav = document.querySelector('nav');
-                      if (nav && (ev.target === nav || nav.contains(ev.target))) return;
-                      if (ev.target && ev.target.id === 'shellMenuTap') return;
-                      window.__shellWantOpen = false;
-                      unforcePanel();
-                      var b3 = findMenuBtn();
-                      if (b3) tapBtn(b3);
-                    } catch (e) {}
-                  }, true);
-                }
                 document.documentElement.appendChild(tap);
               }
             } catch (e) {}
@@ -820,32 +661,6 @@ struct WebView: UIViewRepresentable {
         let errorScript = WKUserScript(source: errorHook, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(errorScript)
 
-        // The sidebar is a resizable/collapsible panel whose size is
-        // persisted in localStorage. On this WebKit it initializes
-        // (and persists) as 0/collapsed, so the panel renders 0x0 or
-        // as a bare icon rail. Clear those stored sizes before the
-        // app boots so the panel initializes at its default size.
-        let panelStorageReset = """
-        (function() {
-          try {
-            var re = /panel|layout|sidebar|resizable|drawer/i;
-            [window.localStorage, window.sessionStorage].forEach(function(store) {
-              if (!store) return;
-              var keys = [];
-              for (var i = 0; i < store.length; i++) {
-                var k = store.key(i);
-                if (k && re.test(k)) keys.push(k);
-              }
-              keys.forEach(function(k) { store.removeItem(k); });
-              if (keys.length) {
-                (window.__shellErrors = window.__shellErrors || []).push('shell: cleared panel storage keys: ' + keys.join(','));
-              }
-            });
-          } catch (e) {}
-        })();
-        """
-        let panelResetScript = WKUserScript(source: panelStorageReset, injectionTime: .atDocumentStart, forMainFrameOnly: false)
-        config.userContentController.addUserScript(panelResetScript)
         config.userContentController.add(context.coordinator, name: "shellDebug")
 
         // iOS 16.2 WebKit cannot parse class static blocks (`static{...}`,
