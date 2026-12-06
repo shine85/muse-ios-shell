@@ -700,7 +700,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}iframe,img,video,pre,table{max-width:100% !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -1350,12 +1350,16 @@ struct WebView: UIViewRepresentable {
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationResponse: WKNavigationResponse,
                      decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-            if navigationResponse.shouldPerformDownload {
+            let disposition = (navigationResponse.response as? HTTPURLResponse)?
+                .value(forHTTPHeaderField: "Content-Disposition") ?? ""
+            if !navigationResponse.canShowMIMEType || disposition.lowercased().contains("attachment") {
                 decisionHandler(.download)
                 return
             }
             decisionHandler(.allow)
         }
+
+        private var downloadDestination: URL?
 
         // Downloads (chat attachments etc.): save into Documents/Downloads and
         // hand the file to the system share sheet so it can go to Files.
@@ -1372,11 +1376,13 @@ struct WebView: UIViewRepresentable {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
             let dest = dir.appendingPathComponent(suggestedFilename)
             try? fm.removeItem(at: dest)
+            downloadDestination = dest
             completionHandler(dest)
         }
 
         func downloadDidFinish(_ download: WKDownload) {
-            guard let dest = download.progress.fileURL else { return }
+            guard let dest = downloadDestination else { return }
+            downloadDestination = nil
             Task { @MainActor in
                 model.shareURL = dest
             }
@@ -1408,6 +1414,14 @@ struct WebView: UIViewRepresentable {
             let nsError = error as NSError
             // Ignore cancellations (e.g. link handed to Safari).
             if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
+                return
+            }
+            // Ignore frame-load-interrupted (downloads handled by WKDownload)
+            // and unsupported-URL errors from blob/download navigations.
+            if nsError.domain == "WebKitErrorDomain" && nsError.code == 102 {
+                return
+            }
+            if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorUnsupportedURL {
                 return
             }
             Task { @MainActor in
