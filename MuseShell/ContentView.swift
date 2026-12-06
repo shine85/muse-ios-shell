@@ -135,6 +135,7 @@ struct DebugView: View {
     @State private var errorsText = "读取中…"
     @State private var showScan = false
     @State private var copied = false
+    @State private var exportURL: URL?
 
     private var currentText: String { showScan ? model.debugText : errorsText }
 
@@ -165,14 +166,34 @@ struct DebugView: View {
                         UIPasteboard.general.string = currentText
                         copied = true
                     }
-                    ShareLink(item: currentText) {
-                        Text("导出")
+                    Button("导出") {
+                        let name = "museshell-debug-\(Int(Date().timeIntervalSince1970)).txt"
+                        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+                        try? currentText.write(to: url, atomically: true, encoding: .utf8)
+                        exportURL = url
                     }
                 }
             }
             .task { errorsText = await model.pageErrors() }
+            .sheet(item: $exportURL) { url in
+                ShareSheet(items: [url])
+            }
         }
     }
+}
+
+extension URL: @retroactive Identifiable {
+    public var id: String { absoluteString }
+}
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 #Preview {
