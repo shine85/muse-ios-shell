@@ -279,6 +279,26 @@ final class WebViewModel: ObservableObject {
               dockInfo.hitCenter = hit ? (hit.tagName + '.' + String(hit.className || '').slice(0, 60)) : null;
               dockInfo.hitInsideDock = hit ? dock.contains(hit) : false;
             }
+            var composer = document.querySelector('textarea, [contenteditable="true"], [data-testid*="composer"]');
+            var composerChain = [];
+            if (composer) {
+              var ca = composer, cn = 0;
+              while (ca && ca !== document.body && cn < 8) {
+                var cd = describe(ca);
+                var ccs = getComputedStyle(ca);
+                cd.padL = ccs.paddingLeft; cd.marL = ccs.marginLeft;
+                cd.gridCols = ccs.gridTemplateColumns;
+                composerChain.push(cd);
+                ca = ca.parentElement; cn++;
+              }
+            }
+            var dlgEls = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
+            var dlgInfo = Array.prototype.slice.call(dlgEls, 0, 4).map(function(d) {
+              var dd = describe(d);
+              dd.scrollW = d.scrollWidth;
+              dd.zoom = d.style.zoom || '';
+              return dd;
+            });
             var popEls = document.querySelectorAll('[popover]');
             var openEls = document.querySelectorAll('[data-state="open"], [role="dialog"], [data-radix-popper-content-wrapper]');
             var bodyKids = document.body ? Array.prototype.slice.call(document.body.children, -6) : [];
@@ -297,6 +317,8 @@ final class WebViewModel: ObservableObject {
               htmlLen: document.documentElement.innerHTML.length,
               dock: dockInfo,
               headerChain: headerChain,
+              composerChain: composerChain,
+              dialogs: dlgInfo,
               bodyTail: bodyKids.map(describe),
               btn: btn ? describe(btn) : null,
               navCount: navs.length,
@@ -683,12 +705,19 @@ struct WebView: UIViewRepresentable {
               if (meta && meta.content.indexOf('maximum-scale') >= 0) {
                 meta.content = 'width=device-width, initial-scale=1, viewport-fit=cover';
               }
-              var dialogs = document.querySelectorAll('[role="dialog"]');
+              var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
               for (var di = 0; di < dialogs.length; di++) {
                 var dlg = dialogs[di];
-                if (dlg.offsetWidth > window.innerWidth + 4) {
-                  dlg.style.zoom = (window.innerWidth / dlg.offsetWidth).toFixed(3);
+                var dw = Math.max(dlg.offsetWidth, dlg.scrollWidth);
+                if (dw > window.innerWidth + 4) {
+                  dlg.style.zoom = (window.innerWidth / dw).toFixed(3);
                 }
+              }
+              var dOpen = dockOpen();
+              if (window.__shellDockState === undefined) window.__shellDockState = dOpen;
+              if (dOpen !== window.__shellDockState) {
+                window.__shellDockState = dOpen;
+                (window.__shellErrors = window.__shellErrors || []).push('shell: dock ' + (dOpen ? 'open' : 'closed') + ' @' + new Date().toISOString());
               }
               if (window.__shellHref && window.__shellHref !== location.href && dockOpen()) {
                 closeDock();
