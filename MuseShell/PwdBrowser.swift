@@ -191,20 +191,20 @@ enum NaCl {
         let notNegative = (g4 >> 63) == 0
         if notNegative { h0 = g0; h1 = g1; h2 = g2; h3 = g3; h4 = g4 }
 
-        // serialize h mod 2^128
-        var f0 = h0 | (h1 << 26)
-        var f1 = (h1 >> 6) | (h2 << 20)
-        var f2 = (h2 >> 12) | (h3 << 14)
-        var f3 = (h3 >> 18) | (h4 << 8)
+        // serialize h mod 2^128 (donna-style carry chaining)
+        var f = h0 &+ (h1 << 26); let w0 = f & 0xffffffff
+        f = (h2 << 20) &+ (f >> 32); let w1 = f & 0xffffffff
+        f = (h3 << 14) &+ (f >> 32); let w2 = f & 0xffffffff
+        f = (h4 << 8) &+ (f >> 32); let w3 = f & 0xffffffff
         // add pad (key[16:32])
         let pad0 = UInt64(load32(key, 16)), pad1 = UInt64(load32(key, 20)), pad2 = UInt64(load32(key, 24)), pad3 = UInt64(load32(key, 28))
-        var sum = f0 &+ pad0; f0 = sum & 0xffffffff; var carry = sum >> 32
-        sum = f1 &+ pad1 &+ carry; f1 = sum & 0xffffffff; carry = sum >> 32
-        sum = f2 &+ pad2 &+ carry; f2 = sum & 0xffffffff; carry = sum >> 32
-        sum = f3 &+ pad3 &+ carry; f3 = sum & 0xffffffff
+        var sum = w0 &+ pad0; let o0 = sum & 0xffffffff; var carry = sum >> 32
+        sum = w1 &+ pad1 &+ carry; let o1 = sum & 0xffffffff; carry = sum >> 32
+        sum = w2 &+ pad2 &+ carry; let o2 = sum & 0xffffffff; carry = sum >> 32
+        sum = w3 &+ pad3 &+ carry; let o3 = sum & 0xffffffff
 
         var mac = Data()
-        for f in [f0, f1, f2, f3] { store32(UInt32(f), into: &mac) }
+        for o in [o0, o1, o2, o3] { store32(UInt32(o), into: &mac) }
         return mac
     }
 
