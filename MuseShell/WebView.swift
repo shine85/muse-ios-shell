@@ -476,6 +476,15 @@ struct WebView: UIViewRepresentable {
                     btns[b].style.position = 'relative';
                   }
                   btns[b].style.zIndex = '2147483647';
+                  // The whole header sits under the chat scroll layer;
+                  // raise every positioned ancestor too.
+                  var el = btns[b].parentElement;
+                  while (el && el !== document.body) {
+                    if (getComputedStyle(el).position !== 'static') {
+                      el.style.zIndex = '2147483647';
+                    }
+                    el = el.parentElement;
+                  }
                 }
               }
             } catch (e) {}
