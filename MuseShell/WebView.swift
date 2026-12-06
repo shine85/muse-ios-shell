@@ -645,7 +645,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}body:not(:has([data-hatch-dock] nav)) *{--hatch-shell-nav-inset:0px !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
