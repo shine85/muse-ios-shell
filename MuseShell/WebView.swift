@@ -712,7 +712,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}iframe,img,video,pre,table,canvas{max-width:100% !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}iframe,img,video,pre,table,canvas{max-width:100% !important;}[class*="docx-container"]{max-width:100vw !important;overflow-x:hidden !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -808,10 +808,14 @@ struct WebView: UIViewRepresentable {
                   var fdoc = frames[fi].contentDocument;
                   if (fdoc && fdoc.body) {
                     var contentW = Math.max(fdoc.body.scrollWidth, fdoc.documentElement ? fdoc.documentElement.scrollWidth : 0);
-                    fWhy = 'contentW=' + contentW + ' bodyZoom=' + (fdoc.body.style.zoom || 'none');
+                    var contentH = Math.max(fdoc.body.scrollHeight, fdoc.documentElement ? fdoc.documentElement.scrollHeight : 0);
+                    fWhy = 'contentW=' + contentW + ' contentH=' + contentH + ' bodyZoom=' + (fdoc.body.style.zoom || 'none');
                     if (contentW > visibleW + 4 && !fdoc.body.style.zoom) {
-                      fdoc.body.style.zoom = (visibleW / contentW).toFixed(3);
-                      fWhy += ' -> zoomed';
+                      var fz = visibleW / contentW;
+                      fdoc.body.style.zoom = fz.toFixed(3);
+                      frames[fi].style.width = visibleW + 'px';
+                      if (contentH > 0) frames[fi].style.height = Math.round(contentH * fz) + 'px';
+                      fWhy += ' -> zoomed+resized';
                     }
                     fHandled = true;
                   }
