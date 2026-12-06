@@ -14,6 +14,64 @@ final class WebViewModel: ObservableObject {
         errorMessage = nil
         webView?.reload()
     }
+
+    /// Import cookies exported from a desktop browser session (same account, logged in there).
+    /// Accepts either a JSON array from cookie-export tools
+    /// ([{"name":...,"value":...,"domain":...,"path":...}]) or a raw
+    /// "name=value; name2=value2" header string. Cookies stay only in this
+    /// app's own cookie store on the device; nothing is uploaded anywhere.
+    /// Returns the number of cookies stored.
+    func importCookies(from text: String) -> Int {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        var cookies: [HTTPCookie] = []
+
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let data = trimmed.data(using: .utf8),
+           let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] {
+            for item in array {
+                guard let name = item["name"] as? String,
+                      let value = item["value"] as? String else { continue }
+                var props: [HTTPCookiePropertyKey: Any] = [
+                    .name: name,
+                    .value: value,
+                    .domain: (item["domain"] as? String) ?? ".muse.ai",
+                    .path: (item["path"] as? String) ?? "/"
+                ]
+                if (item["secure"] as? Bool) == true { props[.secure] = "TRUE" }
+                if let exp = item["expirationDate"] as? Double {
+                    props[.expires] = Date(timeIntervalSince1970: exp)
+                }
+                if let cookie = HTTPCookie(properties: props) { cookies.append(cookie) }
+            }
+        } else {
+            for pair in trimmed.split(separator: ";") {
+                let parts = pair.split(separator: "=", maxSplits: 1)
+                guard parts.count == 2 else { continue }
+                let name = parts[0].trimmingCharacters(in: .whitespaces)
+                let value = parts[1].trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { continue }
+                let props: [HTTPCookiePropertyKey: Any] = [
+                    .name: name,
+                    .value: value,
+                    .domain: ".muse.ai",
+                    .path: "/",
+                    .secure: "TRUE",
+                    .expires: Date().addingTimeInterval(60 * 60 * 24 * 30)
+                ]
+                if let cookie = HTTPCookie(properties: props) { cookies.append(cookie) }
+            }
+        }
+
+        let group = DispatchGroup()
+        for cookie in cookies {
+            group.enter()
+            store.setCookie(cookie) { group.leave() }
+        }
+        group.notify(queue: .main) { [weak self] in
+            self?.reload()
+        }
+        return cookies.count
+    }
 }
 
 struct WebView: UIViewRepresentable {
