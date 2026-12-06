@@ -266,6 +266,14 @@ final class WebViewModel: ObservableObject {
               var t = (btns[i].textContent || '') + '|' + (btns[i].getAttribute('aria-label') || '');
               if (t.indexOf('聊天') >= 0 || t.indexOf('菜单') >= 0) { btn = btns[i]; break; }
             }
+            var dock = document.querySelector('[data-hatch-dock]');
+            var dockInfo = dock ? describe(dock) : null;
+            if (dock) {
+              var dr = dock.getBoundingClientRect();
+              var hit = (dr.width > 0 && dr.height > 0) ? document.elementFromPoint(dr.left + dr.width / 2, dr.top + dr.height / 2) : null;
+              dockInfo.hitCenter = hit ? (hit.tagName + '.' + String(hit.className || '').slice(0, 60)) : null;
+              dockInfo.hitInsideDock = hit ? dock.contains(hit) : false;
+            }
             var popEls = document.querySelectorAll('[popover]');
             var openEls = document.querySelectorAll('[data-state="open"], [role="dialog"], [data-radix-popper-content-wrapper]');
             var bodyKids = document.body ? Array.prototype.slice.call(document.body.children, -6) : [];
@@ -281,6 +289,8 @@ final class WebViewModel: ObservableObject {
               popoverAttrCount: popEls.length,
               popoverEls: Array.prototype.slice.call(popEls, 0, 4).map(describe),
               openEls: Array.prototype.slice.call(openEls, 0, 6).map(describe),
+              htmlLen: document.documentElement.innerHTML.length,
+              dock: dockInfo,
               bodyTail: bodyKids.map(describe),
               btn: btn ? describe(btn) : null,
               navCount: navs.length,
@@ -606,21 +616,14 @@ struct WebView: UIViewRepresentable {
             return null;
           }
           function tapBtn(btn) {
-            try {
-              var opts = { bubbles: true, cancelable: true, view: window };
-              btn.dispatchEvent(new PointerEvent('pointerdown', opts));
-              btn.dispatchEvent(new MouseEvent('mousedown', opts));
-              btn.dispatchEvent(new PointerEvent('pointerup', opts));
-              btn.dispatchEvent(new MouseEvent('mouseup', opts));
-              btn.click();
-            } catch (e) { try { btn.click(); } catch (e2) {} }
+            try { btn.click(); } catch (e) {}
           }
           function fix() {
             try {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]{display:flex !important;}';
+                st.textContent = '[data-hatch-dock]{display:flex !important;z-index:2147483646 !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
