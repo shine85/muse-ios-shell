@@ -128,8 +128,9 @@ enum NaCl {
     }
 
     private static func xsalsa20Stream(key: Data, nonce: Data, length: Int) -> Data {
-        let sub = hsalsa20(key: key, nonce: nonce.prefix(16))
-        return salsa20Stream(key: sub, nonce: nonce.suffix(8), length: length)
+        // Data slices keep their original indices; re-base before subscripting.
+        let sub = hsalsa20(key: key, nonce: Data(nonce.prefix(16)))
+        return salsa20Stream(key: sub, nonce: Data(nonce.suffix(8)), length: length)
     }
 
     // MARK: - Poly1305 (radix 2^26)
@@ -264,10 +265,10 @@ enum NaCl {
 
         var offset = 0
         while data.count - offset > 128 {
-            compress(block: data[offset..<(offset + 128)], t: UInt64(offset + 128), last: false)
+            compress(block: Data(data[offset..<(offset + 128)]), t: UInt64(offset + 128), last: false)
             offset += 128
         }
-        var lastBlock = Data(data[offset...])
+        var lastBlock = offset < data.count ? Data(data[offset...]) : Data()
         while lastBlock.count < 128 { lastBlock.append(0) }
         compress(block: lastBlock, t: UInt64(data.count), last: true)
 
