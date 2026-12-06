@@ -645,7 +645,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}[role="dialog"]{max-width:100vw !important;overflow-x:auto !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -659,7 +659,6 @@ struct WebView: UIViewRepresentable {
                   var acs = getComputedStyle(anc);
                   if (acs.position === 'absolute' || acs.position === 'fixed') {
                     anc.style.zIndex = '2147483645';
-                    break;
                   }
                   anc = anc.parentElement;
                 }
@@ -679,6 +678,13 @@ struct WebView: UIViewRepresentable {
                 document.documentElement.appendChild(tap);
               }
               tap.style.display = dockOpen() ? 'none' : 'block';
+              var insetEl = document.querySelector('[style*="--hatch-shell-nav-inset"]');
+              if (insetEl) {
+                if (window.__shellInsetOrig === undefined) {
+                  window.__shellInsetOrig = insetEl.style.getPropertyValue('--hatch-shell-nav-inset');
+                }
+                insetEl.style.setProperty('--hatch-shell-nav-inset', dockOpen() ? window.__shellInsetOrig : '0px');
+              }
               if (window.__shellHref && window.__shellHref !== location.href && dockOpen()) {
                 closeDock();
               }
@@ -689,7 +695,10 @@ struct WebView: UIViewRepresentable {
             try {
               if (!dockOpen()) return;
               var dock = document.querySelector('[data-hatch-dock]');
-              if (dock && !dock.contains(e.target)) closeDock();
+              if (!dock || dock.contains(e.target)) return;
+              var t = e.target;
+              if (t.closest && t.closest('[role="dialog"], [data-radix-popper-content-wrapper], [data-state="open"]')) return;
+              closeDock();
             } catch (err) {}
           }, true);
           fix();
