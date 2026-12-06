@@ -43,14 +43,21 @@ final class AuthClient {
 
     /// Step 1: bootstrap cookies + CSRF, then ask the server to send a code.
     func requestCode(identifier: String) async throws -> SendOTPResult {
+        // The web view has already loaded muse.ai and passed the aymh
+        // anti-bot gateway; reuse its cookies so native calls look like
+        // they come from the same browser session.
+        await syncCookiesFromWebView()
         try await get(baseURL.appendingPathComponent("/"))
         try await restart()
-        return try await sendOTP(identifier: identifier)
+        let result = try await sendOTP(identifier: identifier)
+        await syncCookiesToWebView() // persist auth cookies in both stores
+        return result
     }
 
     /// Step 2: submit the code; on success exchange the Meta session and
     /// sync cookies into the web view.
     func verifyCode(identifier: String, code: String) async throws {
+        await syncCookiesFromWebView()
         let json = try await confirmOTP(code: code)
         if let session = json["auth_meta_session"] as? [String: Any],
            let token = session["frl_access_token"] as? String {
@@ -66,6 +73,15 @@ final class AuthClient {
         let store = WKWebsiteDataStore.default().httpCookieStore
         for cookie in cookieStorage.cookies ?? [] {
             await store.setCookie(cookie)
+        }
+    }
+
+    /// Copy the web view's cookies into the URLSession storage.
+    func syncCookiesFromWebView() async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let cookies = await store.allCookies()
+        for cookie in cookies {
+            cookieStorage.setCookie(cookie)
         }
     }
 
@@ -132,6 +148,9 @@ final class AuthClient {
     private func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        request.setValue("1", forHTTPHeaderField: "Upgrade-Insecure-Requests")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw AuthError.message("响应异常")
@@ -144,8 +163,13 @@ final class AuthClient {
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
+        request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
         request.setValue("https://muse.ai/", forHTTPHeaderField: "Referer")
+        request.setValue("empty", forHTTPHeaderField: "Sec-Fetch-Dest")
+        request.setValue("cors", forHTTPHeaderField: "Sec-Fetch-Mode")
+        request.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-Site")
         request.setValue(waterfallId, forHTTPHeaderField: "X-Hatch-Waterfall-Id")
         request.setValue("login_home", forHTTPHeaderField: "X-Hatch-Caa-Reg-Entry-Point")
         if includeCSRF, let csrfToken {
@@ -159,9 +183,17 @@ final class AuthClient {
         }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         guard (200..<300).contains(http.statusCode) else {
+            let step = path.split(separator: "/").last.map(String.init) ?? path
             let type = (json["type"] as? String) ?? "HTTP \(http.statusCode)"
             let detail = (json["detail"] as? String) ?? ""
-            throw AuthError.message(detail.isEmpty ? type : "\(type)：\(detail)")
+            var excerpt = ""
+            if detail.isEmpty, let text = String(data: data, encoding: .utf8) {
+                let stripped = text.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+                    .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                excerpt = String(stripped.prefix(120))
+            }
+            let tail = detail.isEmpty ? excerpt : detail
+            throw AuthError.message(tail.isEmpty ? "[\(step)] \(type)" : "[\(step)] \(type)：\(tail)")
         }
         return json
     }
