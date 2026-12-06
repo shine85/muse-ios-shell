@@ -8,7 +8,9 @@ struct LoginView: View {
 
     @State private var identifier = ""
     @State private var code = ""
+    @State private var twoFactorCode = ""
     @State private var codeSent = false
+    @State private var needsTwoFactor = false
     @State private var busy = false
     @State private var statusText: String?
 
@@ -33,6 +35,13 @@ struct LoginView: View {
                         .disabled(busy)
                 }
 
+                if needsTwoFactor {
+                    TextField("双重验证代码", text: $twoFactorCode)
+                        .keyboardType(.numberPad)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(busy)
+                }
+
                 if let statusText {
                     Text(statusText)
                         .font(.footnote)
@@ -45,6 +54,12 @@ struct LoginView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(busy || identifier.trimmingCharacters(in: .whitespaces).isEmpty)
+                } else if needsTwoFactor {
+                    Button("验证双重验证") {
+                        Task { await verifyTwoFactor() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || twoFactorCode.trimmingCharacters(in: .whitespaces).isEmpty)
                 } else {
                     Button("登录") {
                         Task { await verify() }
@@ -99,9 +114,36 @@ struct LoginView: View {
         busy = true
         statusText = nil
         do {
-            let diagnostic = try await AuthClient.shared.verifyCode(
+            let outcome = try await AuthClient.shared.verifyCode(
                 identifier: identifier.trimmingCharacters(in: .whitespaces),
                 code: code.trimmingCharacters(in: .whitespaces)
+            )
+            switch outcome {
+            case .loggedIn(let diagnostic):
+                await AuthClient.shared.syncCookiesToWebView()
+                model.reload()
+                if diagnostic.contains("/api/session HTTP 200") {
+                    statusText = "登录成功"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
+                } else {
+                    statusText = "接口走完但会话未生效，诊断：\n\(diagnostic)"
+                }
+            case .twoFactorRequired(let methods, let diagnostic):
+                needsTwoFactor = true
+                statusText = "账号开了双重验证，请输入双重验证代码。可用方式：\(methods)\n\(diagnostic)"
+            }
+        } catch {
+            statusText = "登录失败：\(error.localizedDescription)"
+        }
+        busy = false
+    }
+
+    private func verifyTwoFactor() async {
+        busy = true
+        statusText = nil
+        do {
+            let diagnostic = try await AuthClient.shared.verifyTwoFactor(
+                code: twoFactorCode.trimmingCharacters(in: .whitespaces)
             )
             await AuthClient.shared.syncCookiesToWebView()
             model.reload()
@@ -109,10 +151,10 @@ struct LoginView: View {
                 statusText = "登录成功"
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
             } else {
-                statusText = "接口走完但会话未生效，诊断：\n\(diagnostic)"
+                statusText = "双重验证走完但会话未生效，诊断：\n\(diagnostic)"
             }
         } catch {
-            statusText = "登录失败：\(error.localizedDescription)"
+            statusText = "双重验证失败：\(error.localizedDescription)"
         }
         busy = false
     }
