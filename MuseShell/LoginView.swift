@@ -11,6 +11,7 @@ struct LoginView: View {
     @State private var twoFactorCode = ""
     @State private var codeSent = false
     @State private var needsTwoFactor = false
+    @State private var twoFactorInfo: String?
     @State private var busy = false
     @State private var statusText: String?
 
@@ -40,6 +41,12 @@ struct LoginView: View {
                         .keyboardType(.numberPad)
                         .textFieldStyle(.roundedBorder)
                         .disabled(busy)
+
+                    if let twoFactorInfo {
+                        Text("可用方式：\(twoFactorInfo)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                 }
 
                 if let statusText {
@@ -143,7 +150,8 @@ struct LoginView: View {
                 }
             case .twoFactorRequired(let methods, let diagnostic):
                 needsTwoFactor = true
-                statusText = "账号开了双重验证，请输入双重验证代码。可用方式：\(methods)\n\(diagnostic)"
+                twoFactorInfo = methods
+                statusText = "账号开了双重验证，请输入双重验证代码。\n\(diagnostic)"
             }
         } catch {
             statusText = "登录失败：\(error.localizedDescription)"
