@@ -10,8 +10,11 @@ import WebKit
 final class AuthClient {
     static let shared = AuthClient()
 
-    private let session: URLSession
-    private let cookieStorage = HTTPCookieStorage.shared
+    /// All auth traffic goes through the WKWebView's own fetch so the
+    /// network stack, TLS fingerprint, headers and cookies are exactly
+    /// the browser's. Set by the web view representable at creation.
+    weak var webView: WKWebView?
+
     private var csrfToken: String?
     private var waterfallId = UUID().uuidString.lowercased()
     private var twoFactorMethodId: String?
@@ -21,15 +24,8 @@ final class AuthClient {
     private var flowState: String?
 
     private let baseURL = URL(string: "https://muse.ai")!
-    private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
-    private init() {
-        let config = URLSessionConfiguration.default
-        config.httpCookieStorage = cookieStorage
-        config.httpCookieAcceptPolicy = .always
-        config.httpShouldSetCookies = true
-        session = URLSession(configuration: config)
-    }
+    private init() {}
 
     enum AuthError: Error, LocalizedError {
         case message(String)
@@ -163,7 +159,8 @@ final class AuthClient {
             throw AuthError.message("服务器返回注册补全流程，这个账号可能还没完成 Muse 注册")
         }
         await syncCookiesToWebView()
-        let names = (cookieStorage.cookies ?? []).map { $0.name }.sorted()
+        let cookies = await WKWebsiteDataStore.default().httpCookieStore.allCookies()
+        let names = cookies.map { $0.name }.sorted()
         notes.append("Cookie: \(names.joined(separator: ","))")
         let (_, sessionHTTP) = try await get(baseURL.appendingPathComponent("/api/session"))
         notes.append("/api/session HTTP \(sessionHTTP.statusCode)")
@@ -182,22 +179,10 @@ final class AuthClient {
         return String(describing: value)
     }
 
-    /// Copy every cookie from the URLSession storage into the web view store.
-    func syncCookiesToWebView() async {
-        let store = WKWebsiteDataStore.default().httpCookieStore
-        for cookie in cookieStorage.cookies ?? [] {
-            await store.setCookie(cookie)
-        }
-    }
-
-    /// Copy the web view's cookies into the URLSession storage.
-    func syncCookiesFromWebView() async {
-        let store = WKWebsiteDataStore.default().httpCookieStore
-        let cookies = await store.allCookies()
-        for cookie in cookies {
-            cookieStorage.setCookie(cookie)
-        }
-    }
+    /// Cookies live in the web view store natively now; kept as no-ops
+    /// for existing call sites.
+    func syncCookiesToWebView() async {}
+    func syncCookiesFromWebView() async {}
 
     // MARK: - Endpoints
 
@@ -252,63 +237,70 @@ final class AuthClient {
     }
 
     private func bootstrap(frlAccessToken: String) async throws -> Int {
-        let url = URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         let encoded = frlAccessToken.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? frlAccessToken
-        request.httpBody = "frl_access_token=\(encoded)".data(using: .utf8)
-        let (_, response) = try await session.data(for: request) // redirects followed; cookies stored
-        return (response as? HTTPURLResponse)?.statusCode ?? -1
+        let (status, _) = try await webFetch(
+            url: "https://auth.meta.com/hatch/session/bootstrap/",
+            method: "POST",
+            headers: ["Content-Type": "application/x-www-form-urlencoded"],
+            body: "frl_access_token=\(encoded)")
+        return status
     }
 
-    // MARK: - HTTP helpers
+    // MARK: - HTTP helpers (all through the web view's own fetch)
+
+    /// Runs fetch inside the WKWebView so TLS, headers and cookies are
+    /// exactly the browser's. Returns (status, body text).
+    private func webFetch(url: String, method: String, headers: [String: String], body: String?) async throws -> (Int, String) {
+        guard let webView else { throw AuthError.message("网页还没加载") }
+        let headersJSON = (try? JSONSerialization.data(withJSONObject: headers))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let js = """
+        const opts = { method: method, credentials: 'include', headers: JSON.parse(headersJSON) };
+        if (body !== null && body !== undefined) opts.body = body;
+        const r = await fetch(url, opts);
+        const t = await r.text();
+        return { status: r.status, text: t };
+        """
+        var args: [String: Any] = ["url": url, "method": method, "headersJSON": headersJSON]
+        if let body { args["body"] = body }
+        let result = try await webView.callAsyncJavaScript(js, arguments: args, in: nil, contentWorld: .page)
+        guard let dict = result as? [String: Any],
+              let status = dict["status"] as? Int,
+              let text = dict["text"] as? String else {
+            throw AuthError.message("响应异常")
+        }
+        return (status, text)
+    }
 
     @discardableResult
     private func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
-        var request = URLRequest(url: url)
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
-        request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
-        request.setValue("1", forHTTPHeaderField: "Upgrade-Insecure-Requests")
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw AuthError.message("响应异常")
-        }
-        return (data, http)
+        let (status, text) = try await webFetch(url: url.absoluteString, method: "GET", headers: [:], body: nil)
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
+        return (Data(text.utf8), response)
     }
 
     private func postJSON(path: String, body: [String: Any], includeCSRF: Bool) async throws -> [String: Any] {
-        var request = URLRequest(url: baseURL.appendingPathComponent(path))
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
-        request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
-        request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
-        request.setValue("https://muse.ai/", forHTTPHeaderField: "Referer")
-        request.setValue("empty", forHTTPHeaderField: "Sec-Fetch-Dest")
-        request.setValue("cors", forHTTPHeaderField: "Sec-Fetch-Mode")
-        request.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-Site")
-        request.setValue(waterfallId, forHTTPHeaderField: "X-Hatch-Waterfall-Id")
-        request.setValue("login_home", forHTTPHeaderField: "X-Hatch-Caa-Reg-Entry-Point")
+        var headers: [String: String] = [
+            "Content-Type": "application/json",
+            "X-Hatch-Waterfall-Id": waterfallId,
+            "X-Hatch-Caa-Reg-Entry-Point": "login_home",
+        ]
         if includeCSRF, let csrfToken {
-            request.setValue(csrfToken, forHTTPHeaderField: "X-Hatch-CSRF-Token")
+            headers["X-Hatch-CSRF-Token"] = csrfToken
         }
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
-
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else {
-            throw AuthError.message("响应异常")
-        }
+        let bodyJSON = (try? JSONSerialization.data(withJSONObject: body))
+            .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+        let (status, text) = try await webFetch(
+            url: baseURL.appendingPathComponent(path).absoluteString,
+            method: "POST", headers: headers, body: bodyJSON)
+        let data = Data(text.utf8)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        guard (200..<300).contains(http.statusCode) else {
+        guard (200..<300).contains(status) else {
             let step = path.split(separator: "/").last.map(String.init) ?? path
-            let type = (json["type"] as? String) ?? "HTTP \(http.statusCode)"
+            let type = (json["type"] as? String) ?? "HTTP \(status)"
             let detail = (json["detail"] as? String) ?? ""
             var excerpt = ""
-            if detail.isEmpty, let text = String(data: data, encoding: .utf8) {
+            if detail.isEmpty {
                 let stripped = text.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
                     .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
                 excerpt = String(stripped.prefix(120))
