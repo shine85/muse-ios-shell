@@ -300,6 +300,11 @@ final class WebViewModel: ObservableObject {
               dd.zoom = d.style.zoom || '';
               var fc2 = d.firstElementChild;
               if (fc2) { dd.childScrollW = fc2.scrollWidth; dd.childOffsetW = fc2.offsetWidth; dd.childEl = fc2.tagName + '.' + String(fc2.className || '').slice(0, 60); }
+              dd.kids = Array.prototype.slice.call(d.querySelectorAll(':scope > *, :scope > * > *'), 0, 10).map(function(k) {
+                var kd = describe(k);
+                kd.flexDir = getComputedStyle(k).flexDirection;
+                return kd;
+              });
               return dd;
             });
             var popEls = document.querySelectorAll('[popover]');
@@ -670,7 +675,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;bottom:calc(16px + var(--shell-kb,0px)) !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -1213,6 +1218,7 @@ struct WebView: UIViewRepresentable {
                       let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
                 wv.scrollView.contentInset.bottom = frame.height
                 wv.scrollView.verticalScrollIndicatorInsets.bottom = frame.height
+                wv.evaluateJavaScript("document.documentElement.style.setProperty('--shell-kb', '\(Int(frame.height))px');", completionHandler: nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     wv.evaluateJavaScript("if(document.activeElement){document.activeElement.scrollIntoView({block:'center'});}", completionHandler: nil)
                 }
@@ -1221,6 +1227,7 @@ struct WebView: UIViewRepresentable {
                 guard let self, let wv = self.observedWebView else { return }
                 wv.scrollView.contentInset.bottom = 0
                 wv.scrollView.verticalScrollIndicatorInsets.bottom = 0
+                wv.evaluateJavaScript("document.documentElement.style.setProperty('--shell-kb', '0px');", completionHandler: nil)
             })
             progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
                 Task { @MainActor in
