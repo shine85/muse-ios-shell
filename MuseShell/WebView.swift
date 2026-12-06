@@ -7,6 +7,7 @@ final class WebViewModel: ObservableObject {
     @Published var isLoading: Bool = true
     @Published var progress: Double = 0
     @Published var errorMessage: String?
+    @Published var shareURL: URL?
     @Published var debugText: String = "点「扫描脚本语法」开始"
 
     weak var webView: WKWebView?
@@ -1267,7 +1268,7 @@ struct WebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             guard message.name == "shellDebug", let text = message.body as? String else { return }
             Task { @MainActor in model.debugText = text }
@@ -1338,7 +1339,53 @@ struct WebView: UIViewRepresentable {
                 return
             }
 
+            if navigationAction.shouldPerformDownload {
+                decisionHandler(.download)
+                return
+            }
+
             decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView,
+                     decidePolicyFor navigationResponse: WKNavigationResponse,
+                     decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if navigationResponse.shouldPerformDownload {
+                decisionHandler(.download)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        // Downloads (chat attachments etc.): save into Documents/Downloads and
+        // hand the file to the system share sheet so it can go to Files.
+        func download(_ download: WKDownload,
+                      decideDestinationUsing response: URLResponse,
+                      suggestedFilename: String,
+                      completionHandler: @escaping (URL?) -> Void) {
+            let fm = FileManager.default
+            guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
+                completionHandler(nil)
+                return
+            }
+            let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
+            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            let dest = dir.appendingPathComponent(suggestedFilename)
+            try? fm.removeItem(at: dest)
+            completionHandler(dest)
+        }
+
+        func downloadDidFinish(_ download: WKDownload) {
+            guard let dest = download.progress.fileURL else { return }
+            Task { @MainActor in
+                model.shareURL = dest
+            }
+        }
+
+        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
+            Task { @MainActor in
+                model.debugText = "下载失败：\(error.localizedDescription)"
+            }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
