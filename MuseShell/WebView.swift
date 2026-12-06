@@ -665,6 +665,7 @@ struct WebView: UIViewRepresentable {
         // breakpoint by design, so do NOT try to force it visible.
         let menuPointerFix = """
         (function() {
+          (window.__shellErrors = window.__shellErrors || []).push('shell: menufix v34 loaded');
           function findMenuBtn() {
             var exact = document.querySelector('button[data-testid="hatch-chat-switcher-trigger"]');
             if (exact) return exact;
@@ -742,6 +743,10 @@ struct WebView: UIViewRepresentable {
               var iNode, iCount = 0;
               while ((iNode = iWalker.nextNode()) && iCount < 8) {
                 var iTv = (iNode.nodeValue || '').trim();
+                if (!window.__shellPlusRawLogged && iTv.indexOf('Add from') >= 0) {
+                  window.__shellPlusRawLogged = true;
+                  (window.__shellErrors = window.__shellErrors || []).push('shell: plusmenu raw node: ' + JSON.stringify(iNode.nodeValue) + ' parent=' + (iNode.parentElement ? iNode.parentElement.tagName + '.' + String(iNode.parentElement.className || '').slice(0, 60) : 'none'));
+                }
                 if (i18nMap[iTv]) {
                   if (!window.__shellPlusLogged) {
                     window.__shellPlusLogged = true;
