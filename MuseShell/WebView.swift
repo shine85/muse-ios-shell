@@ -512,9 +512,19 @@ struct WebView: UIViewRepresentable {
             try {
               var r = nav.getBoundingClientRect();
               if (r.width < 40 || r.height < 100) return false;
-              var hit = document.elementFromPoint(Math.min(r.left + 40, 80), 300);
+              var hit = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(300, r.height / 2));
               return !!hit && (hit === nav || nav.contains(hit));
             } catch (e) { return false; }
+          }
+          function tapBtn(btn) {
+            try {
+              var opts = { bubbles: true, cancelable: true, view: window };
+              btn.dispatchEvent(new PointerEvent('pointerdown', opts));
+              btn.dispatchEvent(new MouseEvent('mousedown', opts));
+              btn.dispatchEvent(new PointerEvent('pointerup', opts));
+              btn.dispatchEvent(new MouseEvent('mouseup', opts));
+              btn.click();
+            } catch (e) { try { btn.click(); } catch (e2) {} }
           }
           function zeroChain(nav) {
             var chain = [nav];
@@ -550,7 +560,7 @@ struct WebView: UIViewRepresentable {
             strategyA(nav);
             var p = nav.parentElement;
             while (p && p !== document.body) {
-              forceEl(p, ';transform:none !important;translate:none !important;scale:none !important;filter:none !important;backdrop-filter:none !important;will-change:auto !important;contain:none !important;isolation:auto !important;overflow:visible !important;visibility:visible !important;opacity:1 !important;');
+              forceEl(p, ';transform:none !important;translate:none !important;scale:none !important;filter:none !important;backdrop-filter:none !important;will-change:auto !important;contain:none !important;content-visibility:visible !important;clip-path:none !important;mix-blend-mode:normal !important;isolation:auto !important;overflow:visible !important;visibility:visible !important;opacity:1 !important;');
               p = p.parentElement;
             }
           }
@@ -637,16 +647,23 @@ struct WebView: UIViewRepresentable {
                 tap.id = 'shellMenuTap';
                 tap.style.cssText = 'position:fixed;left:0;top:0;width:110px;height:60px;z-index:2147483647;background:transparent;';
                 tap.addEventListener('click', function() {
+                  var now = Date.now();
+                  if (window.__shellLastTap && now - window.__shellLastTap < 1200) return;
+                  window.__shellLastTap = now;
                   var b2 = findMenuBtn();
-                  // Decide by the app's own state: nav in DOM = open.
-                  if (document.querySelector('nav')) {
+                  var nav = document.querySelector('nav');
+                  if (nav && navVisible(nav)) {
                     window.__shellWantOpen = false;
                     unforcePanel();
-                    if (b2) b2.click();
+                    if (b2) tapBtn(b2);
+                  } else if (nav) {
+                    // App thinks it's open but it isn't visible: just rescue.
+                    window.__shellWantOpen = true;
+                    rescuePanel();
                   } else {
                     window.__shellWantOpen = true;
                     window.__shellHref = location.href;
-                    if (b2) b2.click();
+                    if (b2) tapBtn(b2);
                     setTimeout(rescuePanel, 300);
                     setTimeout(rescuePanel, 900);
                   }
@@ -662,7 +679,7 @@ struct WebView: UIViewRepresentable {
                       window.__shellWantOpen = false;
                       unforcePanel();
                       var b3 = findMenuBtn();
-                      if (b3) b3.click();
+                      if (b3) tapBtn(b3);
                     } catch (e) {}
                   }, true);
                 }
