@@ -733,6 +733,7 @@ struct WebView: UIViewRepresentable {
                       ha.style.transform = 'none';
                       ha.style.opacity = '';
                       ha.style.visibility = '';
+                      if ((window.scrollY || 0) > 0) window.scrollTo(0, 0);
                     }
                     break;
                   }
@@ -1264,7 +1265,7 @@ struct WebView: UIViewRepresentable {
                     wv.frame.size.height = base
                     self.baseWebHeight = nil
                 }
-                wv.evaluateJavaScript("window.__shellKbUp = false; window.dispatchEvent(new Event('resize')); if(window.visualViewport){window.visualViewport.dispatchEvent(new Event('resize'));}", completionHandler: nil)
+                wv.evaluateJavaScript("window.__shellKbUp = false; window.scrollTo(0,0); window.dispatchEvent(new Event('resize')); if(window.visualViewport){window.visualViewport.dispatchEvent(new Event('resize'));}", completionHandler: nil)
             })
             progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
                 Task { @MainActor in
