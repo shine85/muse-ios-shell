@@ -1,0 +1,108 @@
+import SwiftUI
+
+/// Native login form: identifier (email/phone) -> verification code.
+/// Talks to AuthClient; on success the web view reloads already signed in.
+struct LoginView: View {
+    @ObservedObject var model: WebViewModel
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var identifier = ""
+    @State private var code = ""
+    @State private var codeSent = false
+    @State private var busy = false
+    @State private var statusText: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("用 Meta 账号的邮箱或手机号登录，验证码会发到邮箱或短信。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+
+                TextField("邮箱或手机号", text: $identifier)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .keyboardType(.emailAddress)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(busy)
+
+                if codeSent {
+                    TextField("验证码", text: $code)
+                        .keyboardType(.numberPad)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(busy)
+                }
+
+                if let statusText {
+                    Text(statusText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                if !codeSent {
+                    Button("发送验证码") {
+                        Task { await sendCode() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || identifier.trimmingCharacters(in: .whitespaces).isEmpty)
+                } else {
+                    Button("登录") {
+                        Task { await verify() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || code.trimmingCharacters(in: .whitespaces).isEmpty)
+
+                    Button("重新发送验证码") {
+                        Task { await sendCode() }
+                    }
+                    .disabled(busy)
+                }
+
+                if busy {
+                    ProgressView()
+                }
+
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("原生登录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func sendCode() async {
+        busy = true
+        statusText = nil
+        do {
+            try await AuthClient.shared.requestCode(identifier: identifier.trimmingCharacters(in: .whitespaces))
+            codeSent = true
+            statusText = "验证码已发送"
+        } catch {
+            statusText = "发送失败：\(error.localizedDescription)"
+        }
+        busy = false
+    }
+
+    private func verify() async {
+        busy = true
+        statusText = nil
+        do {
+            try await AuthClient.shared.verifyCode(
+                identifier: identifier.trimmingCharacters(in: .whitespaces),
+                code: code.trimmingCharacters(in: .whitespaces)
+            )
+            await AuthClient.shared.syncCookiesToWebView()
+            model.reload()
+            statusText = "登录成功"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
+        } catch {
+            statusText = "登录失败：\(error.localizedDescription)"
+        }
+        busy = false
+    }
+}
