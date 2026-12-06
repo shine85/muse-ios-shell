@@ -5,6 +5,11 @@ struct ContentView: View {
     @State private var showCookieImport = false
     @State private var showLogin = false
     @State private var showDebug = false
+    @State private var showMenu = false
+    // Floating button position as fractions of the screen; default right-middle.
+    @AppStorage("gearX") private var gearX: Double = 0.92
+    @AppStorage("gearY") private var gearY: Double = 0.5
+    @State private var dragStart: CGPoint?
     private let homeURL = URL(string: "https://muse.ai")!
 
     var body: some View {
@@ -12,23 +17,33 @@ struct ContentView: View {
             WebView(url: homeURL, model: model)
                 .ignoresSafeArea(edges: .bottom)
 
-            VStack {
-                Spacer()
-                HStack {
-                    Spacer()
-                    Menu {
-                        Button("原生登录") { showLogin = true }
-                        Button("导入登录 Cookie") { showCookieImport = true }
-                        Button("页面错误（调试）") { showDebug = true }
-                    } label: {
-                        Image(systemName: "gearshape.fill")
-                            .font(.system(size: 18))
-                            .padding(10)
-                            .background(.ultraThinMaterial, in: Circle())
-                    }
-                    .padding(.trailing, 14)
-                    .padding(.bottom, 22)
-                }
+            GeometryReader { geo in
+                Image(systemName: "gearshape.fill")
+                    .font(.system(size: 18))
+                    .padding(10)
+                    .background(.ultraThinMaterial, in: Circle())
+                    .position(x: geo.size.width * gearX, y: geo.size.height * gearY)
+                    .onTapGesture { showMenu = true }
+                    .gesture(
+                        DragGesture(minimumDistance: 8)
+                            .onChanged { value in
+                                if dragStart == nil {
+                                    dragStart = CGPoint(x: geo.size.width * gearX, y: geo.size.height * gearY)
+                                }
+                                let start = dragStart ?? .zero
+                                let newX = min(max(start.x + value.translation.width, 24), geo.size.width - 24)
+                                let newY = min(max(start.y + value.translation.height, 40), geo.size.height - 40)
+                                gearX = newX / geo.size.width
+                                gearY = newY / geo.size.height
+                            }
+                            .onEnded { _ in dragStart = nil }
+                    )
+            }
+            .confirmationDialog("MuseShell", isPresented: $showMenu, titleVisibility: .hidden) {
+                Button("原生登录") { showLogin = true }
+                Button("导入登录 Cookie") { showCookieImport = true }
+                Button("页面错误（调试）") { showDebug = true }
+                Button("取消", role: .cancel) {}
             }
             .sheet(isPresented: $showCookieImport) {
                 CookieImportView(model: model)
