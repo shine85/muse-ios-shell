@@ -21,9 +21,8 @@ struct ContentView: View {
             GeometryReader { geo in
                 Image(systemName: "gearshape.fill")
                     .font(.system(size: 18))
-                    .padding(14)
+                    .padding(10)
                     .background(.ultraThinMaterial, in: Circle())
-                    .contentShape(Circle())
                     .position(x: geo.size.width * gearX, y: geo.size.height * gearY)
                     .onTapGesture { showMenu = true }
                     .gesture(
