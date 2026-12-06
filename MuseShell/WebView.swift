@@ -539,7 +539,7 @@ struct WebView: UIViewRepresentable {
             strategyA(nav);
             var p = nav.parentElement;
             while (p && p !== document.body) {
-              forceEl(p, ';transform:none !important;translate:none !important;scale:none !important;overflow:visible !important;visibility:visible !important;opacity:1 !important;');
+              forceEl(p, ';transform:none !important;translate:none !important;scale:none !important;filter:none !important;backdrop-filter:none !important;will-change:auto !important;contain:none !important;isolation:auto !important;overflow:visible !important;visibility:visible !important;opacity:1 !important;');
               p = p.parentElement;
             }
           }
@@ -563,10 +563,12 @@ struct WebView: UIViewRepresentable {
                 var strat = window.__shellStrategy || 'A';
                 if (strat === 'A') {
                   strategyA(nav);
-                  if (!navVisible(nav)) { window.__shellStrategy = 'B'; strategyB(nav); }
+                  if (!navVisible(nav)) { strat = 'B'; window.__shellStrategy = 'B'; strategyB(nav); }
                 }
-                if (window.__shellStrategy === 'B' && !navVisible(nav)) {
-                  window.__shellStrategy = 'C';
+                if (strat === 'B' && !navVisible(nav)) {
+                  strat = 'C'; window.__shellStrategy = 'C'; strategyC(nav);
+                }
+                if (strat === 'C') {
                   strategyC(nav);
                 }
                 if (navVisible(nav)) {
