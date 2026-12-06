@@ -15,6 +15,52 @@ final class WebViewModel: ObservableObject {
         webView?.reload()
     }
 
+    /// Debug helper: fetch the page's JS chunks and look for syntax that
+    /// older WebKit cannot parse (class static blocks, import attributes,
+    /// regex v flag, using declarations, import.meta.resolve).
+    func scanChunks() async -> String {
+        guard let webView else { return "网页还没加载" }
+        let js = """
+        try {
+          const urls = new Set();
+          document.querySelectorAll('script[src]').forEach(s => urls.add(s.src));
+          const patterns = {
+            staticBlock: /static\\s*\\{/g,
+            importWith: /\\bwith\\s*\\{\\s*type/g,
+            importAssert: /\\bassert\\s*\\{\\s*type/g,
+            usingDecl: /\\busing\\s+[A-Za-z_$][\\w$]*\\s*=/g,
+            awaitUsing: /\\bawait\\s+using\\s/g,
+            regexVFlag: /\\/(?:\\\\.|[^\\/\\\\\\n])+\\/[a-z]*v[a-z]*/g,
+            importMetaResolve: /import\\.meta\\.resolve/g,
+            duplicateNamedGroups: /\\(\\?<([A-Za-z_$][\\w$]*)>/g
+          };
+          const report = [];
+          for (const u of urls) {
+            try {
+              const t = await (await fetch(u)).text();
+              const hits = {};
+              for (const [name, re] of Object.entries(patterns)) {
+                const found = t.match(re);
+                if (found) hits[name] = found.slice(0, 3);
+              }
+              if (Object.keys(hits).length) {
+                report.push({ url: u.split('/').pop(), size: t.length, hits: hits });
+              }
+            } catch (e) {}
+          }
+          return JSON.stringify({ scripts: urls.size, report: report }, null, 1);
+        } catch (e) {
+          return JSON.stringify({ error: String(e) });
+        }
+        """
+        do {
+            let result = try await webView.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page)
+            return (result as? String) ?? "无结果"
+        } catch {
+            return "扫描失败：\(error.localizedDescription)"
+        }
+    }
+
     /// Debug helper: read JS errors captured by the injected error hook.
     func pageErrors() async -> String {
         guard let webView else { return "网页还没加载" }
