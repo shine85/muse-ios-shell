@@ -736,7 +736,7 @@ struct WebView: UIViewRepresentable {
                       var fz = visibleW / contentW;
                       fdoc.body.style.zoom = fz.toFixed(3);
                       frames[fi].style.width = visibleW + 'px';
-                      if (contentH > 0) frames[fi].style.height = Math.round(contentH * fz) + 'px';
+                      if (contentH > frames[fi].clientHeight * 1.5) frames[fi].style.height = Math.round(contentH * fz) + 'px';
                       fWhy += ' -> zoomed+resized';
                     }
                     fHandled = true;
@@ -759,7 +759,16 @@ struct WebView: UIViewRepresentable {
                   (window.__shellErrors = window.__shellErrors || []).push('shell: iframe xorigin fit fcw=' + fcw + ' layoutW=' + fLayoutW + ' scale=' + fScale.toFixed(3));
                 }
               }
-              var viewers = document.querySelectorAll('[class*="viewer"], [class*="preview"], [class*="artifact"], [data-testid*="artifact"], [data-testid*="preview"], [class*="editor"], [class*="Editor"], [class*="file-view"], [class*="FileView"], [class*="sheet"], [class*="spreadsheet"]');
+              var editors = document.querySelectorAll('[class*="hatch-editor"], [class*="code-editor"], [class*="CodeEditor"]');
+              for (var ei = 0; ei < editors.length; ei++) {
+                var ed = editors[ei];
+                if (ed.style.zoom) continue;
+                var edW = ed.offsetWidth;
+                if (edW > window.innerWidth + 4) {
+                  ed.style.zoom = (window.innerWidth / edW).toFixed(3);
+                }
+              }
+              var viewers = document.querySelectorAll('[class*="viewer"], [class*="preview"], [class*="artifact"], [data-testid*="artifact"], [data-testid*="preview"], [class*="file-view"], [class*="FileView"], [class*="sheet"], [class*="spreadsheet"]');
               for (var vi = 0; vi < viewers.length; vi++) {
                 var vw = viewers[vi];
                 if (vw.style.zoom) continue;
