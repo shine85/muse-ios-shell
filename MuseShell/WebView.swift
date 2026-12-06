@@ -786,6 +786,16 @@ struct WebView: UIViewRepresentable {
                   fInfo.push('src=' + fsrc.slice(0, 60) + ' access=' + facc + ' w=' + frames[fj].clientWidth);
                 }
                 (window.__shellErrors = window.__shellErrors || []).push('shell: iframes: ' + fInfo.join(' | '));
+                setTimeout(function() {
+                  var fr2 = document.querySelectorAll('iframe');
+                  var info2 = [];
+                  for (var fk = 0; fk < fr2.length; fk++) {
+                    var rr = fr2[fk].getBoundingClientRect();
+                    var cs2 = getComputedStyle(fr2[fk]);
+                    info2.push('sandbox=' + fr2[fk].getAttribute('sandbox') + ' rect=[' + Math.round(rr.x) + ',' + Math.round(rr.y) + ',' + Math.round(rr.width) + ',' + Math.round(rr.height) + '] client=' + fr2[fk].clientWidth + 'x' + fr2[fk].clientHeight + ' scaled=' + (fr2[fk].dataset.shellScaled || 'no') + ' transform=' + cs2.transform + ' parent=' + (fr2[fk].parentElement ? fr2[fk].parentElement.tagName + '.' + String(fr2[fk].parentElement.className || '').slice(0, 40) : 'none'));
+                  }
+                  (window.__shellErrors = window.__shellErrors || []).push('shell: iframes+2s: ' + info2.join(' | '));
+                }, 2000);
               }
               for (var fi = 0; fi < frames.length; fi++) {
                 var fcw = frames[fi].clientWidth;
