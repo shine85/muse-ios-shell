@@ -505,9 +505,151 @@ struct WebView: UIViewRepresentable {
             }
             return -1;
           }
+          // iOS 16.2 WebKit has no lookbehind (Safari 16.4+). Rewrite the
+          // common single-char lookbehind after a quantified character
+          // class, e.g. [A-Za-z0-9-]{1,63}(?<!-) -> [A-Za-z0-9-]{0,62}[A-Za-z0-9].
+          function parseClassItems(inner) {
+            var negated = false, start = 0;
+            if (inner[0] === '^') { negated = true; start = 1; }
+            var items = [], i = start;
+            function readAtom() {
+              if (inner[i] === '\\\\') { var code = inner[i + 1]; var raw = inner.slice(i, i + 2); i += 2; return { esc: code, raw: raw }; }
+              var ch = inner[i]; i++; return { ch: ch, raw: ch };
+            }
+            while (i < inner.length) {
+              var a = readAtom();
+              if (i < inner.length && inner[i] === '-' && i + 1 < inner.length) {
+                i++;
+                var b = readAtom();
+                items.push({ type: 'range', a: a, b: b, raw: a.raw + '-' + b.raw });
+              } else if (a.esc !== undefined && 'dwsDWS'.indexOf(a.esc) >= 0) {
+                items.push({ type: 'escClass', code: a.esc, raw: a.raw });
+              } else {
+                items.push({ type: 'char', ch: a.esc !== undefined ? a.esc : a.ch, raw: a.raw });
+              }
+            }
+            return { negated: negated, items: items };
+          }
+          function charListed(items, c) {
+            for (var k = 0; k < items.length; k++) {
+              var it = items[k];
+              if (it.type === 'char' && it.ch === c) return 'char';
+              if (it.type === 'range') {
+                var lo = it.a.esc !== undefined ? it.a.esc : it.a.ch;
+                var hi = it.b.esc !== undefined ? it.b.esc : it.b.ch;
+                if (c >= lo && c <= hi) return 'range';
+              }
+              if (it.type === 'escClass') {
+                var code = c.charCodeAt(0);
+                var isDigit = code >= 48 && code <= 57;
+                var isWord = isDigit || (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || c === '_';
+                var isSpace = ' \\t\\n\\r\\f\\v'.indexOf(c) >= 0;
+                var m = (it.code === 'd' && isDigit) || (it.code === 'D' && !isDigit) || (it.code === 'w' && isWord) || (it.code === 'W' && !isWord) || (it.code === 's' && isSpace) || (it.code === 'S' && !isSpace);
+                if (m) return 'escClass';
+              }
+            }
+            return null;
+          }
+          function classWithoutChar(parsed, c) {
+            if (parsed.negated) {
+              var add = (c === ']' || c === '\\\\') ? '\\\\' + c : c;
+              var raws = parsed.items.map(function(it) { return it.raw; }).join('');
+              return '[^' + raws + add + ']';
+            }
+            var kept = [];
+            for (var k = 0; k < parsed.items.length; k++) {
+              var it = parsed.items[k];
+              if (it.type === 'char' && it.ch === c) continue;
+              kept.push(it.raw);
+            }
+            return '[' + kept.join('') + ']';
+          }
+          function quantifierStr(min, max) {
+            if (min === 1 && max === 1) return '';
+            if (min === 0 && max === Infinity) return '*';
+            if (min === 1 && max === Infinity) return '+';
+            if (min === 0 && max === 1) return '?';
+            if (max === Infinity) return '{' + min + ',}';
+            if (min === max) return '{' + min + '}';
+            return '{' + min + ',' + max + '}';
+          }
+          function rewriteAtomLookbehind(before, c, isNegative) {
+            var min, max, atomEnd = before.length;
+            var m = before.match(/\\{(\\d+)(,(\\d*))?\\}$/);
+            if (m) {
+              min = parseInt(m[1], 10);
+              max = m[2] === undefined ? min : (m[3] === '' ? Infinity : parseInt(m[3], 10));
+              atomEnd -= m[0].length;
+            } else if (before.endsWith('+')) { min = 1; max = Infinity; atomEnd--; }
+            else if (before.endsWith('*')) { min = 0; max = Infinity; atomEnd--; }
+            else if (before.endsWith('?')) { min = 0; max = 1; atomEnd--; }
+            else { min = 1; max = 1; }
+            if (atomEnd < 2 || before[atomEnd - 1] !== ']') return null;
+            var classStart = -1;
+            for (var k = atomEnd - 2; k >= 0; k--) {
+              if (before[k] === ']' ) {
+                var bs = 0, q = k - 1;
+                while (q >= 0 && before[q] === '\\\\') { bs++; q--; }
+                if (bs % 2 === 0) return null;
+              }
+              if (before[k] === '[') {
+                var bs2 = 0, q2 = k - 1;
+                while (q2 >= 0 && before[q2] === '\\\\') { bs2++; q2--; }
+                if (bs2 % 2 === 0) { classStart = k; break; }
+              }
+            }
+            if (classStart < 0) return null;
+            var inner = before.slice(classStart + 1, atomEnd - 1);
+            var parsed = parseClassItems(inner);
+            var listed = charListed(parsed.items, c);
+            var cInClass = parsed.negated ? !listed : !!listed;
+            var prefix = before.slice(0, classStart);
+            var classStr = before.slice(classStart, atomEnd);
+            if (isNegative) {
+              if (!cInClass) return min >= 1 ? before : null;
+              if (min === 0) return null;
+              if (listed === 'range' || listed === 'escClass') return null;
+              var newClass = classWithoutChar(parsed, c);
+              if (max - 1 === 0) return prefix + newClass;
+              return prefix + classStr + quantifierStr(min - 1, max - 1) + newClass;
+            } else {
+              if (!cInClass || min === 0) return null;
+              var lit = '.+*?()|[]{}^$\\\\/'.indexOf(c) >= 0 ? '\\\\' + c : c;
+              if (max - 1 === 0) return prefix + lit;
+              return prefix + classStr + quantifierStr(min - 1, max - 1) + lit;
+            }
+          }
+          function rewriteLookbehinds(body) {
+            var result = body, searchFrom = 0, guard = 0;
+            while (guard++ < 20) {
+              var idx = result.indexOf('(?<', searchFrom);
+              if (idx < 0) break;
+              var kind = result[idx + 3];
+              if (kind !== '!' && kind !== '=') { searchFrom = idx + 3; continue; }
+              var end = -1;
+              for (var i = idx + 4; i < result.length; i++) {
+                if (result[i] === '\\\\') { i++; continue; }
+                if (result[i] === '(') { end = -2; break; }
+                if (result[i] === ')') { end = i; break; }
+              }
+              if (end < 0) { searchFrom = idx + 3; continue; }
+              var content = result.slice(idx + 4, end);
+              var c = null;
+              if (content.length === 1) c = content;
+              else if (content.length === 2 && content[0] === '\\\\' && 'dwsDWSbB'.indexOf(content[1]) < 0) c = content[1];
+              if (c === null) { searchFrom = idx + 3; continue; }
+              var before = result.slice(0, idx);
+              var after = result.slice(end + 1);
+              var rewritten = rewriteAtomLookbehind(before, c, kind === '!');
+              if (rewritten === null) { searchFrom = idx + 3; continue; }
+              result = rewritten + after;
+              searchFrom = rewritten.length;
+            }
+            return result;
+          }
           function transform(src) {
             var out = [], i = 0, n = src.length, counter = 0;
-            var state = 'code', braceDepth = 0, tplStack = [], lastSig = '';
+            var state = 'code', braceDepth = 0, tplStack = [], lastSig = '', litBuf = null;
             while (i < n) {
               var c = src[i], c2 = i + 1 < n ? src[i + 1] : '';
               if (state === 'code') {
@@ -517,7 +659,7 @@ struct WebView: UIViewRepresentable {
                 if (c === '"') { state = 'dq'; out.push(c); i++; continue; }
                 if (c === '`') { state = 'tpl'; out.push(c); i++; continue; }
                 if (c === '/') {
-                  if (lastSig === '' || '(,=:[!&|?{};+-*%<>^~'.indexOf(lastSig) >= 0) { state = 'regex'; out.push(c); i++; continue; }
+                  if (lastSig === '' || '(,=:[!&|?{};+-*%<>^~'.indexOf(lastSig) >= 0) { state = 'regex'; litBuf = []; i++; continue; }
                   out.push(c); lastSig = '/'; i++; continue;
                 }
                 if (c === '{') { braceDepth++; out.push(c); lastSig = '{'; i++; continue; }
@@ -562,15 +704,22 @@ struct WebView: UIViewRepresentable {
                 if (c === '*' && c2 === '/') { out.push(c2); i += 2; state = 'code'; continue; }
                 i++;
               } else if (state === 'regex') {
-                out.push(c);
-                if (c === '\\\\' && i + 1 < n) { out.push(src[i + 1]); i += 2; continue; }
-                if (c === '[') { state = 'regexClass'; i++; continue; }
-                if (c === '/') { state = 'code'; lastSig = '/'; i++; continue; }
-                if (c === '\\n') { state = 'code'; }
-                i++;
+                if (c === '\\\\' && i + 1 < n) { litBuf.push(c, src[i + 1]); i += 2; continue; }
+                if (c === '[') { litBuf.push(c); state = 'regexClass'; i++; continue; }
+                if (c === '/') {
+                  var flags = '', fj = i + 1;
+                  while (fj < n && src[fj] >= 'a' && src[fj] <= 'z') { flags += src[fj]; fj++; }
+                  var litBody = litBuf.join('');
+                  var newBody = litBody;
+                  try { newBody = rewriteLookbehinds(litBody); } catch (e) {}
+                  out.push('/' + newBody + '/' + flags);
+                  litBuf = null; state = 'code'; lastSig = '/'; i = fj; continue;
+                }
+                if (c === '\\n') { out.push('/' + litBuf.join('')); litBuf = null; state = 'code'; out.push(c); i++; continue; }
+                litBuf.push(c); i++;
               } else if (state === 'regexClass') {
-                out.push(c);
-                if (c === '\\\\' && i + 1 < n) { out.push(src[i + 1]); i += 2; continue; }
+                if (c === '\\\\' && i + 1 < n) { litBuf.push(c, src[i + 1]); i += 2; continue; }
+                litBuf.push(c);
                 if (c === ']') { state = 'regex'; }
                 i++;
               }
@@ -590,7 +739,7 @@ struct WebView: UIViewRepresentable {
             var fetchUrl = new URL(origSrc, location.href).href;
             slog('intercept', url);
             fetch(fetchUrl, { credentials: 'include' }).then(function(r) { return r.text(); }).then(function(t) {
-              var needsTransform = t.indexOf('static{') >= 0 || t.indexOf('static {') >= 0;
+              var needsTransform = t.indexOf('static{') >= 0 || t.indexOf('static {') >= 0 || t.indexOf('(?<!') >= 0 || t.indexOf('(?<=') >= 0;
               slog(needsTransform ? 'fetch-transform' : 'fetch-native', url);
               // When Turbopack created the element (setter/setAttribute
               // paths), execute on THAT element so its load bookkeeping
