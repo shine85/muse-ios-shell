@@ -139,7 +139,11 @@ final class WebViewModel: ObservableObject {
                 opacity: cs.opacity,
                 display: cs.display,
                 hitTag: hit ? hit.tagName + '.' + String(hit.className).slice(0, 40) : null,
-                hitIsTarget: hit === target || target.contains(hit)
+                hitIsTarget: hit === target || target.contains(hit),
+                hitChain: document.elementsFromPoint(cx, cy).slice(0, 8).map(function(el) {
+                  var s = getComputedStyle(el);
+                  return el.tagName + '.' + String(el.className).slice(0, 30) + ' z=' + s.zIndex + ' pos=' + s.position + ' pe=' + s.pointerEvents;
+                })
               };
             }
             var report = {
@@ -464,9 +468,14 @@ struct WebView: UIViewRepresentable {
               for (var b = 0; b < btns.length; b++) {
                 var bt = (btns[b].textContent || '') + '|' + (btns[b].getAttribute('aria-label') || '');
                 if (bt.indexOf('聊天') >= 0 || bt.indexOf('菜单') >= 0 || bt.indexOf('menu') >= 0) {
-                  if (getComputedStyle(btns[b]).pointerEvents === 'none') {
+                  var cs = getComputedStyle(btns[b]);
+                  if (cs.pointerEvents === 'none') {
                     btns[b].style.pointerEvents = 'auto';
                   }
+                  if (cs.position === 'static') {
+                    btns[b].style.position = 'relative';
+                  }
+                  btns[b].style.zIndex = '2147483647';
                 }
               }
             } catch (e) {}
