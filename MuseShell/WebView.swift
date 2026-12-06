@@ -700,7 +700,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}iframe,img,video,pre,table{max-width:100% !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}iframe,img,video,pre,table,canvas{max-width:100% !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -785,6 +785,22 @@ struct WebView: UIViewRepresentable {
                     fdoc.body.style.zoom = (fw / fsw).toFixed(3);
                   }
                 } catch (e) {}
+              }
+              var viewers = document.querySelectorAll('[class*="viewer"], [class*="preview"], [class*="artifact"], [data-testid*="artifact"], [data-testid*="preview"]');
+              for (var vi = 0; vi < viewers.length; vi++) {
+                var vw = viewers[vi];
+                if (vw.style.zoom) continue;
+                var vr = vw.getBoundingClientRect();
+                if (vr.width < window.innerWidth * 0.8 || vr.height < 300) continue;
+                var vMax = Math.max(vw.scrollWidth, vw.offsetWidth);
+                var vDesc = vw.querySelectorAll('*');
+                for (var vj = 0; vj < vDesc.length && vj < 300; vj++) {
+                  var vrr = vDesc[vj].getBoundingClientRect();
+                  if (vrr.right > vMax) vMax = vrr.right;
+                }
+                if (vMax > window.innerWidth + 4) {
+                  vw.style.zoom = (window.innerWidth / vMax).toFixed(3);
+                }
               }
               var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
               for (var di = 0; di < dialogs.length; di++) {
