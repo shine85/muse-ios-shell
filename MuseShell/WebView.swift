@@ -266,6 +266,11 @@ final class WebViewModel: ObservableObject {
               var t = (btns[i].textContent || '') + '|' + (btns[i].getAttribute('aria-label') || '');
               if (t.indexOf('聊天') >= 0 || t.indexOf('菜单') >= 0) { btn = btns[i]; break; }
             }
+            var headerChain = [];
+            if (btn) {
+              var a = btn.parentElement, n = 0;
+              while (a && a !== document.body && n < 8) { headerChain.push(describe(a)); a = a.parentElement; n++; }
+            }
             var dock = document.querySelector('[data-hatch-dock]');
             var dockInfo = dock ? describe(dock) : null;
             if (dock) {
@@ -291,6 +296,7 @@ final class WebViewModel: ObservableObject {
               openEls: Array.prototype.slice.call(openEls, 0, 6).map(describe),
               htmlLen: document.documentElement.innerHTML.length,
               dock: dockInfo,
+              headerChain: headerChain,
               bodyTail: bodyKids.map(describe),
               btn: btn ? describe(btn) : null,
               navCount: navs.length,
@@ -607,11 +613,14 @@ struct WebView: UIViewRepresentable {
         let menuPointerFix = """
         (function() {
           function findMenuBtn() {
-            var bs = document.querySelectorAll('button[data-testid="hatch-chat-switcher-trigger"], button');
+            var exact = document.querySelector('button[data-testid="hatch-chat-switcher-trigger"]');
+            if (exact) return exact;
+            var dock = document.querySelector('[data-hatch-dock]');
+            var bs = document.querySelectorAll('button');
             for (var i = 0; i < bs.length; i++) {
+              if (dock && dock.contains(bs[i])) continue;
               var t = (bs[i].textContent || '') + '|' + (bs[i].getAttribute('aria-label') || '');
-              if (bs[i].getAttribute('data-testid') === 'hatch-chat-switcher-trigger' ||
-                  t.indexOf('聊天') >= 0 || t.indexOf('菜单') >= 0 || t.indexOf('menu') >= 0) return bs[i];
+              if (t.indexOf('聊天') >= 0 || t.indexOf('菜单') >= 0 || t.indexOf('menu') >= 0) return bs[i];
             }
             return null;
           }
@@ -624,7 +633,12 @@ struct WebView: UIViewRepresentable {
           }
           function closeDock() {
             var b = findMenuBtn();
-            if (b && dockOpen()) tapBtn(b);
+            if (b && dockOpen()) {
+              tapBtn(b);
+              setTimeout(function() {
+                if (dockOpen()) { var b2 = findMenuBtn(); if (b2) tapBtn(b2); }
+              }, 600);
+            }
           }
           function fix() {
             try {
@@ -640,6 +654,15 @@ struct WebView: UIViewRepresentable {
                 if (cs.pointerEvents === 'none') btn.style.pointerEvents = 'auto';
                 if (cs.position === 'static') btn.style.position = 'relative';
                 btn.style.zIndex = '2147483647';
+                var anc = btn.parentElement;
+                while (anc && anc !== document.body) {
+                  var acs = getComputedStyle(anc);
+                  if (acs.position === 'absolute' || acs.position === 'fixed') {
+                    anc.style.zIndex = '2147483645';
+                    break;
+                  }
+                  anc = anc.parentElement;
+                }
               }
               var tap = document.getElementById('shellMenuTap');
               if (!tap) {
