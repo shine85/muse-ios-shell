@@ -318,6 +318,17 @@ final class WebViewModel: ObservableObject {
               return pd;
             });
             var bodyKids = document.body ? Array.prototype.slice.call(document.body.children, -6) : [];
+            var plusMenu = [];
+            var allEls = document.querySelectorAll('div, span, button, li, a');
+            for (var ai = 0; ai < allEls.length && plusMenu.length < 4; ai++) {
+              var ael = allEls[ai];
+              if (ael.children.length === 0 && (ael.textContent || '').indexOf('Add from') >= 0) {
+                var chainEls = [];
+                var cp = ael, cn2 = 0;
+                while (cp && cp !== document.body && cn2 < 5) { chainEls.push(describe(cp)); cp = cp.parentElement; cn2++; }
+                plusMenu.push(chainEls);
+              }
+            }
             var meta = document.querySelector('meta[name="viewport"]');
             return {
               label: label,
@@ -331,6 +342,7 @@ final class WebViewModel: ObservableObject {
               hasShowModal: 'showModal' in HTMLDialogElement.prototype,
               popoverAttrCount: popEls.length,
               popMenus: popMenus,
+              plusMenu: plusMenu,
               popoverEls: Array.prototype.slice.call(popEls, 0, 4).map(describe),
               openEls: Array.prototype.slice.call(openEls, 0, 6).map(describe),
               htmlLen: document.documentElement.innerHTML.length,
@@ -720,6 +732,18 @@ struct WebView: UIViewRepresentable {
                 document.documentElement.appendChild(tap);
               }
               tap.style.display = dockOpen() ? 'none' : 'block';
+              var i18nMap = {
+                'Add from library': '从相册添加',
+                'Take a photo': '拍照',
+                'Attach a file': '附加文件',
+                'Add from Files': '从文件添加'
+              };
+              var iWalker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+              var iNode, iCount = 0;
+              while ((iNode = iWalker.nextNode()) && iCount < 8) {
+                var iTv = (iNode.nodeValue || '').trim();
+                if (i18nMap[iTv]) { iNode.nodeValue = iNode.nodeValue.replace(iTv, i18nMap[iTv]); iCount++; }
+              }
               var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
               for (var di = 0; di < dialogs.length; di++) {
                 var dlg = dialogs[di];
