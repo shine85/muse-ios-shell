@@ -675,7 +675,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;bottom:calc(16px + var(--shell-kb,0px)) !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;bottom:calc(16px + var(--shell-kb,0px)) !important;}[data-slot="dialog-content"]{width:100vw !important;max-width:100vw !important;height:100dvh !important;max-height:100dvh !important;}[data-slot="dialog-content"]>div{flex-direction:column !important;overflow-y:auto !important;}[data-slot="dialog-content"]>div>*{width:100% !important;max-width:100% !important;flex:none !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -752,6 +752,28 @@ struct WebView: UIViewRepresentable {
               }, 400);
             } catch (err) {}
           }, true);
+          var tsX = 0, tsY = 0, tsT = 0, tsInDock = false;
+          document.addEventListener('touchstart', function(e) {
+            try {
+              var t = e.touches[0];
+              tsX = t.clientX; tsY = t.clientY; tsT = Date.now();
+              var dock = document.querySelector('[data-hatch-dock]');
+              tsInDock = !!(dock && dock.contains(e.target));
+            } catch (err) {}
+          }, { passive: true });
+          document.addEventListener('touchend', function(e) {
+            try {
+              var t = e.changedTouches[0];
+              var dx = t.clientX - tsX, dy = Math.abs(t.clientY - tsY);
+              if (Date.now() - tsT > 600 || dy > 60) return;
+              if (tsX < 28 && dx > 70 && !dockOpen()) {
+                var b = findMenuBtn();
+                if (b) tapBtn(b);
+              } else if (tsInDock && dx < -70 && dockOpen()) {
+                closeDock();
+              }
+            } catch (err) {}
+          }, { passive: true });
           fix();
           setInterval(fix, 800);
         })();
@@ -1225,8 +1247,10 @@ struct WebView: UIViewRepresentable {
                       let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
                 wv.scrollView.contentInset.bottom = frame.height
                 wv.scrollView.verticalScrollIndicatorInsets.bottom = frame.height
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
-                    wv.evaluateJavaScript("if(document.activeElement){document.activeElement.scrollIntoView({block:'center'});}", completionHandler: nil)
+                for delay in [0.35, 0.9, 1.6] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                        wv.evaluateJavaScript("if(document.activeElement){document.activeElement.scrollIntoView({block:'center'});}", completionHandler: nil)
+                    }
                 }
             })
             keyboardObservers.append(nc.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
