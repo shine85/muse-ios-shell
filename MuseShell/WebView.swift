@@ -670,7 +670,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -707,11 +707,18 @@ struct WebView: UIViewRepresentable {
               var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
               for (var di = 0; di < dialogs.length; di++) {
                 var dlg = dialogs[di];
+                if (dlg.style.zoom) continue;
                 var dw = Math.max(dlg.offsetWidth, dlg.scrollWidth);
                 var fc = dlg.firstElementChild;
                 if (fc) dw = Math.max(dw, fc.scrollWidth, fc.offsetWidth);
-                if (dw > window.innerWidth + 4) {
-                  dlg.style.zoom = (window.innerWidth / dw).toFixed(3);
+                var maxRight = dw;
+                var desc = dlg.querySelectorAll('*');
+                for (var dj = 0; dj < desc.length && dj < 300; dj++) {
+                  var r = desc[dj].getBoundingClientRect();
+                  if (r.right > maxRight) maxRight = r.right;
+                }
+                if (maxRight > window.innerWidth + 4) {
+                  dlg.style.zoom = (window.innerWidth / maxRight).toFixed(3);
                 }
               }
               var dOpen = dockOpen();
