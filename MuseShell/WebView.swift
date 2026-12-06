@@ -645,7 +645,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}[role="dialog"]{max-width:100vw !important;overflow-x:auto !important;}body:not(:has([data-hatch-dock] nav)) *{--hatch-shell-nav-inset:0px !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}body:not(:has([data-hatch-dock] nav)) *{--hatch-shell-nav-inset:0px !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -679,6 +679,17 @@ struct WebView: UIViewRepresentable {
                 document.documentElement.appendChild(tap);
               }
               tap.style.display = dockOpen() ? 'none' : 'block';
+              var meta = document.querySelector('meta[name="viewport"]');
+              if (meta && meta.content.indexOf('maximum-scale') >= 0) {
+                meta.content = 'width=device-width, initial-scale=1, viewport-fit=cover';
+              }
+              var dialogs = document.querySelectorAll('[role="dialog"]');
+              for (var di = 0; di < dialogs.length; di++) {
+                var dlg = dialogs[di];
+                if (dlg.offsetWidth > window.innerWidth + 4) {
+                  dlg.style.zoom = (window.innerWidth / dlg.offsetWidth).toFixed(3);
+                }
+              }
               if (window.__shellHref && window.__shellHref !== location.href && dockOpen()) {
                 closeDock();
               }
