@@ -131,12 +131,13 @@ struct CookieImportView: View {
 struct DebugView: View {
     @ObservedObject var model: WebViewModel
     @Environment(\.dismiss) private var dismiss
-    @State private var text = "读取中…"
+    @State private var errorsText = "读取中…"
+    @State private var showScan = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                Text(text)
+                Text(showScan ? model.debugText : errorsText)
                     .font(.system(.footnote, design: .monospaced))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
@@ -148,13 +149,13 @@ struct DebugView: View {
                     Button("关闭") { dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) {
-                    Button("刷新") { Task { text = await model.pageErrors() } }
+                    Button("刷新") { showScan = false; Task { errorsText = await model.pageErrors() } }
                 }
                 ToolbarItem(placement: .bottomBar) {
-                    Button("扫描脚本语法") { Task { text = await model.scanChunks() } }
+                    Button("扫描脚本语法") { showScan = true; model.scanChunks() }
                 }
             }
-            .task { text = await model.pageErrors() }
+            .task { errorsText = await model.pageErrors() }
         }
     }
 }
