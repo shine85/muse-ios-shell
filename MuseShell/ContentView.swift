@@ -159,6 +159,7 @@ struct DebugView: View {
                     Button("扫描脚本语法") { showScan = true; model.scanChunks() }
                     Button("页面状态") { showScan = true; model.probePage() }
                     Button("查正则") { showScan = true; model.regexScan() }
+                    Button("面板诊断") { showScan = true; model.panelDiag() }
                     Spacer()
                     Button(copied ? "已复制" : "复制") {
                         UIPasteboard.general.string = currentText
