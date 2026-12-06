@@ -283,11 +283,12 @@ final class WebViewModel: ObservableObject {
             var composerChain = [];
             if (composer) {
               var ca = composer, cn = 0;
-              while (ca && ca !== document.body && cn < 8) {
+              while (ca && ca !== document.body && cn < 14) {
                 var cd = describe(ca);
                 var ccs = getComputedStyle(ca);
                 cd.padL = ccs.paddingLeft; cd.marL = ccs.marginLeft;
                 cd.gridCols = ccs.gridTemplateColumns;
+                cd.navInset = ccs.getPropertyValue('--hatch-shell-nav-inset');
                 composerChain.push(cd);
                 ca = ca.parentElement; cn++;
               }
@@ -297,6 +298,8 @@ final class WebViewModel: ObservableObject {
               var dd = describe(d);
               dd.scrollW = d.scrollWidth;
               dd.zoom = d.style.zoom || '';
+              var fc2 = d.firstElementChild;
+              if (fc2) { dd.childScrollW = fc2.scrollWidth; dd.childOffsetW = fc2.offsetWidth; dd.childEl = fc2.tagName + '.' + String(fc2.className || '').slice(0, 60); }
               return dd;
             });
             var popEls = document.querySelectorAll('[popover]');
@@ -667,7 +670,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -701,14 +704,12 @@ struct WebView: UIViewRepresentable {
                 document.documentElement.appendChild(tap);
               }
               tap.style.display = dockOpen() ? 'none' : 'block';
-              var meta = document.querySelector('meta[name="viewport"]');
-              if (meta && meta.content.indexOf('maximum-scale') >= 0) {
-                meta.content = 'width=device-width, initial-scale=1, viewport-fit=cover';
-              }
               var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
               for (var di = 0; di < dialogs.length; di++) {
                 var dlg = dialogs[di];
                 var dw = Math.max(dlg.offsetWidth, dlg.scrollWidth);
+                var fc = dlg.firstElementChild;
+                if (fc) dw = Math.max(dw, fc.scrollWidth, fc.offsetWidth);
                 if (dw > window.innerWidth + 4) {
                   dlg.style.zoom = (window.innerWidth / dw).toFixed(3);
                 }
@@ -719,12 +720,19 @@ struct WebView: UIViewRepresentable {
                 window.__shellDockState = dOpen;
                 (window.__shellErrors = window.__shellErrors || []).push('shell: dock ' + (dOpen ? 'open' : 'closed') + ' @' + new Date().toISOString());
               }
-              if (window.__shellHref && window.__shellHref !== location.href && dockOpen()) {
-                closeDock();
-              }
               window.__shellHref = location.href;
             } catch (e) {}
           }
+          document.addEventListener('click', function(e) {
+            try {
+              var dock = document.querySelector('[data-hatch-dock]');
+              if (!dock || !dock.contains(e.target)) return;
+              var hrefBefore = location.href;
+              setTimeout(function() {
+                if (location.href !== hrefBefore && dockOpen()) closeDock();
+              }, 400);
+            } catch (err) {}
+          }, true);
           fix();
           setInterval(fix, 800);
         })();
@@ -1182,6 +1190,8 @@ struct WebView: UIViewRepresentable {
         private let model: WebViewModel
         private var progressObservation: NSKeyValueObservation?
         private var loadingObservation: NSKeyValueObservation?
+        private weak var observedWebView: WKWebView?
+        private var keyboardObservers: [NSObjectProtocol] = []
         weak var refreshControl: UIRefreshControl?
 
         init(model: WebViewModel) {
@@ -1189,6 +1199,22 @@ struct WebView: UIViewRepresentable {
         }
 
         func observe(_ webView: WKWebView) {
+            observedWebView = webView
+            let nc = NotificationCenter.default
+            keyboardObservers.append(nc.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self, let wv = self.observedWebView,
+                      let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                wv.scrollView.contentInset.bottom = frame.height
+                wv.scrollView.verticalScrollIndicatorInsets.bottom = frame.height
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    wv.evaluateJavaScript("if(document.activeElement){document.activeElement.scrollIntoView({block:'center'});}", completionHandler: nil)
+                }
+            })
+            keyboardObservers.append(nc.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self, let wv = self.observedWebView else { return }
+                wv.scrollView.contentInset.bottom = 0
+                wv.scrollView.verticalScrollIndicatorInsets.bottom = 0
+            })
             progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
                 Task { @MainActor in
                     self?.model.progress = wv.estimatedProgress
