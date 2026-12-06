@@ -1305,6 +1305,7 @@ struct WebView: UIViewRepresentable {
 
         context.coordinator.observe(webView)
         model.webView = webView
+        AuthClient.shared.webView = webView
 
         webView.load(URLRequest(url: url))
         return webView
