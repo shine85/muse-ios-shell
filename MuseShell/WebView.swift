@@ -719,6 +719,33 @@ struct WebView: UIViewRepresentable {
         """
         let errorScript = WKUserScript(source: errorHook, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(errorScript)
+
+        // The sidebar is a resizable/collapsible panel whose size is
+        // persisted in localStorage. On this WebKit it initializes
+        // (and persists) as 0/collapsed, so the panel renders 0x0 or
+        // as a bare icon rail. Clear those stored sizes before the
+        // app boots so the panel initializes at its default size.
+        let panelStorageReset = """
+        (function() {
+          try {
+            var re = /panel|layout|sidebar|resizable|drawer/i;
+            [window.localStorage, window.sessionStorage].forEach(function(store) {
+              if (!store) return;
+              var keys = [];
+              for (var i = 0; i < store.length; i++) {
+                var k = store.key(i);
+                if (k && re.test(k)) keys.push(k);
+              }
+              keys.forEach(function(k) { store.removeItem(k); });
+              if (keys.length) {
+                (window.__shellErrors = window.__shellErrors || []).push('shell: cleared panel storage keys: ' + keys.join(','));
+              }
+            });
+          } catch (e) {}
+        })();
+        """
+        let panelResetScript = WKUserScript(source: panelStorageReset, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        config.userContentController.addUserScript(panelResetScript)
         config.userContentController.add(context.coordinator, name: "shellDebug")
 
         // iOS 16.2 WebKit cannot parse class static blocks (`static{...}`,
