@@ -666,7 +666,7 @@ struct WebView: UIViewRepresentable {
         // breakpoint by design, so do NOT try to force it visible.
         let menuPointerFix = """
         (function() {
-          (window.__shellErrors = window.__shellErrors || []).push('shell: menufix v34 loaded');
+          (window.__shellErrors = window.__shellErrors || []).push('shell: menufix v35 loaded');
           function findMenuBtn() {
             var exact = document.querySelector('button[data-testid="hatch-chat-switcher-trigger"]');
             if (exact) return exact;
