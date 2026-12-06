@@ -720,38 +720,6 @@ struct WebView: UIViewRepresentable {
                 document.documentElement.appendChild(tap);
               }
               tap.style.display = dockOpen() ? 'none' : 'block';
-              var i18nMap = {
-                'Add from library': '从相册添加',
-                'Take a photo': '拍照',
-                'Attach a file': '附加文件',
-                'Add from Files': '从文件添加'
-              };
-              var popRoots = document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-slot="popover-content"]');
-              for (var pi = 0; pi < popRoots.length; pi++) {
-                var walker = document.createTreeWalker(popRoots[pi], NodeFilter.SHOW_TEXT);
-                var tn;
-                while ((tn = walker.nextNode())) {
-                  var tv = (tn.nodeValue || '').trim();
-                  if (i18nMap[tv]) tn.nodeValue = tn.nodeValue.replace(tv, i18nMap[tv]);
-                }
-              }
-              var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
-              for (var di = 0; di < dialogs.length; di++) {
-                var dlg = dialogs[di];
-                if (dlg.style.zoom) continue;
-                var dw = Math.max(dlg.offsetWidth, dlg.scrollWidth);
-                var fc = dlg.firstElementChild;
-                if (fc) dw = Math.max(dw, fc.scrollWidth, fc.offsetWidth);
-                var maxRight = dw;
-                var desc = dlg.querySelectorAll('*');
-                for (var dj = 0; dj < desc.length && dj < 300; dj++) {
-                  var r = desc[dj].getBoundingClientRect();
-                  if (r.right > maxRight) maxRight = r.right;
-                }
-                if (maxRight > window.innerWidth + 4) {
-                  dlg.style.zoom = (window.innerWidth / maxRight).toFixed(3);
-                }
-              }
               var dOpen = dockOpen();
               if (window.__shellDockState === undefined) window.__shellDockState = dOpen;
               if (dOpen !== window.__shellDockState) {
@@ -772,7 +740,7 @@ struct WebView: UIViewRepresentable {
             } catch (err) {}
           }, true);
           fix();
-          setInterval(fix, 800);
+          setInterval(fix, 1500);
         })();
         """
         let menuFixScript = WKUserScript(source: menuPointerFix, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
