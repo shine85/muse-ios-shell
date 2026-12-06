@@ -195,7 +195,56 @@ final class WebViewModel: ObservableObject {
                 }
                 idx += 3;
               }
-              out.push({ file: f, size: t.length, groupNames: names, hits: hits });
+              // Tokenize and test-compile every regex literal on this engine.
+              const badLiterals = [];
+              const ctorSites = [];
+              let ci = t.indexOf('RegExp(');
+              while (ci >= 0 && ctorSites.length < 6) {
+                ctorSites.push(t.slice(Math.max(0, ci - 60), ci + 200));
+                ci = t.indexOf('RegExp(', ci + 7);
+              }
+              let state = 'code', lastSig = '', litStart = -1, inClass = false;
+              for (let i = 0; i < t.length; i++) {
+                const c = t[i], c2 = i + 1 < t.length ? t[i + 1] : '';
+                if (state === 'code') {
+                  if (c === '/' && c2 === '/') { state = 'lineComment'; i++; continue; }
+                  if (c === '/' && c2 === '*') { state = 'blockComment'; i++; continue; }
+                  if (c === "'") { state = 'sq'; continue; }
+                  if (c === '"') { state = 'dq'; continue; }
+                  if (c === '`') { state = 'tpl'; continue; }
+                  if (c === '/') {
+                    if (lastSig === '' || '(,=:[!&|?{};+-*%<>^~'.indexOf(lastSig) >= 0) { state = 'regex'; litStart = i; inClass = false; continue; }
+                    lastSig = '/'; continue;
+                  }
+                  if (c !== ' ' && c !== '\\t' && c !== '\\n' && c !== '\\r') lastSig = c;
+                } else if (state === 'sq' || state === 'dq') {
+                  const q = state === 'sq' ? "'" : '"';
+                  if (c === '\\\\') { i++; continue; }
+                  if (c === q) { state = 'code'; lastSig = q; }
+                } else if (state === 'tpl') {
+                  if (c === '\\\\') { i++; continue; }
+                  if (c === '`') { state = 'code'; lastSig = '`'; }
+                } else if (state === 'lineComment') {
+                  if (c === '\\n') state = 'code';
+                } else if (state === 'blockComment') {
+                  if (c === '*' && c2 === '/') { i++; state = 'code'; }
+                } else if (state === 'regex') {
+                  if (c === '\\\\') { i++; continue; }
+                  if (c === '[') { inClass = true; continue; }
+                  if (c === ']') { inClass = false; continue; }
+                  if (c === '/' && !inClass) {
+                    let j = i + 1, flags = '';
+                    while (j < t.length && t[j] >= 'a' && t[j] <= 'z') { flags += t[j]; j++; }
+                    const body = t.slice(litStart + 1, i);
+                    try { new RegExp(body, flags); } catch (e) {
+                      if (badLiterals.length < 6) badLiterals.push({ lit: t.slice(litStart, j).slice(0, 300), err: String(e) });
+                    }
+                    state = 'code'; lastSig = '/'; i = j - 1; continue;
+                  }
+                  if (c === '\\n') { state = 'code'; }
+                }
+              }
+              out.push({ file: f, size: t.length, groupNames: names, hits: hits, badLiterals: badLiterals, ctorSites: ctorSites });
             }
             post(out);
           } catch (e) {
