@@ -711,23 +711,19 @@ struct WebView: UIViewRepresentable {
                 document.documentElement.appendChild(tap);
               }
               tap.style.display = dockOpen() ? 'none' : 'block';
-              if ((window.scrollY || 0) > 0) window.scrollTo(0, 0);
               var i18nMap = {
                 'Add from library': '从相册添加',
                 'Take a photo': '拍照',
                 'Attach a file': '附加文件',
                 'Add from Files': '从文件添加'
               };
-              var menuEls = document.querySelectorAll('button, [role="menuitem"], [role="option"]');
-              for (var mi = 0; mi < menuEls.length; mi++) {
-                var mel = menuEls[mi];
-                var mtxt = (mel.textContent || '').trim();
-                if (i18nMap[mtxt]) {
-                  var walker = document.createTreeWalker(mel, NodeFilter.SHOW_TEXT);
-                  var tn;
-                  while ((tn = walker.nextNode())) {
-                    if (tn.nodeValue && tn.nodeValue.trim() === mtxt) { tn.nodeValue = i18nMap[mtxt]; break; }
-                  }
+              var popRoots = document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-slot="popover-content"]');
+              for (var pi = 0; pi < popRoots.length; pi++) {
+                var walker = document.createTreeWalker(popRoots[pi], NodeFilter.SHOW_TEXT);
+                var tn;
+                while ((tn = walker.nextNode())) {
+                  var tv = (tn.nodeValue || '').trim();
+                  if (i18nMap[tv]) tn.nodeValue = tn.nodeValue.replace(tv, i18nMap[tv]);
                 }
               }
               var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
