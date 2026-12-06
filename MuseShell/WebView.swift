@@ -490,31 +490,43 @@ struct WebView: UIViewRepresentable {
           }
           // The sidebar panel toggles in the DOM on click but renders
           // collapsed/off-screen on iOS 16.2 WebKit. Force it visible.
+          // Idempotent: repeated calls keep it forced; unforce only
+          // happens on the next overlay tap.
           function rescuePanel() {
             try {
-              var cands = document.querySelectorAll('[class*="panel"], aside, [data-panel], [role="complementary"]');
-              for (var i = 0; i < cands.length; i++) {
-                var el = cands[i];
+              var set = [];
+              var cands = document.querySelectorAll('[class*="panel"], [class*="sidebar"], [class*="drawer"], aside, [data-panel], [data-panel-id], [role="complementary"]');
+              for (var i = 0; i < cands.length; i++) set.push(cands[i]);
+              var handles = document.querySelectorAll('[class*="edge-handle"]');
+              for (var h = 0; h < handles.length; h++) {
+                if (handles[h].parentElement) set.push(handles[h].parentElement);
+              }
+              for (var j = 0; j < set.length; j++) {
+                var el = set[j];
                 var cn = String(el.className);
                 if (cn.indexOf('edge-handle') >= 0) continue;
+                if (window.__shellPanelForced === el) continue;
                 var r = el.getBoundingClientRect();
                 var cs = getComputedStyle(el);
                 var broken = r.width < 40 || cs.visibility === 'hidden' || cs.opacity === '0' ||
                              cs.display === 'none' || (cs.transform && cs.transform !== 'none');
                 if (!broken) continue;
-                if (window.__shellPanelForced === el) {
-                  el.style.cssText = window.__shellPanelOrig || '';
-                  window.__shellPanelForced = null;
-                  continue;
-                }
                 window.__shellPanelOrig = el.style.cssText;
                 window.__shellPanelForced = el;
                 el.style.cssText += ';display:block !important;position:fixed !important;left:0 !important;top:0 !important;height:100% !important;width:min(85vw,340px) !important;transform:none !important;translate:none !important;visibility:visible !important;opacity:1 !important;z-index:2147483646 !important;pointer-events:auto !important;';
                 var p = el.parentElement;
-                for (var k = 0; k < 4 && p; k++) {
+                while (p && p !== document.body) {
                   p.style.overflow = 'visible';
                   p = p.parentElement;
                 }
+              }
+            } catch (e) {}
+          }
+          function unforcePanel() {
+            try {
+              if (window.__shellPanelForced) {
+                window.__shellPanelForced.style.cssText = window.__shellPanelOrig || '';
+                window.__shellPanelForced = null;
               }
             } catch (e) {}
           }
@@ -533,9 +545,14 @@ struct WebView: UIViewRepresentable {
                 tap.style.cssText = 'position:fixed;left:0;top:0;width:110px;height:60px;z-index:2147483647;background:transparent;';
                 tap.addEventListener('click', function() {
                   var b2 = findMenuBtn();
-                  if (b2) b2.click();
-                  setTimeout(rescuePanel, 300);
-                  setTimeout(rescuePanel, 900);
+                  if (window.__shellPanelForced) {
+                    unforcePanel();
+                    if (b2) b2.click();
+                  } else {
+                    if (b2) b2.click();
+                    setTimeout(rescuePanel, 300);
+                    setTimeout(rescuePanel, 900);
+                  }
                 });
                 document.documentElement.appendChild(tap);
               }
