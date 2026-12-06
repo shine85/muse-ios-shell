@@ -5,6 +5,9 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     # macos-14 was retired 2026-11-02; macos-15 is the safest replacement.
@@ -62,3 +65,10 @@ jobs:
           name: MuseShell-unsigned-ipa
           path: build/MuseShell-unsigned.ipa
           if-no-files-found: error
+
+      - name: Publish IPA to Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest build/MuseShell-unsigned.ipa --title "MuseShell latest" --notes "Auto build #${{ github.run_number }} from ${{ github.sha }}"
