@@ -129,7 +129,10 @@ final class AuthClient {
 
     private static func describe(_ value: Any?) -> String {
         guard let value else { return "无" }
-        if let data = try? JSONSerialization.data(withJSONObject: value),
+        // JSONSerialization throws an ObjC exception (uncatchable crash) on
+        // top-level fragments like Bool/String, so only serialize containers.
+        if JSONSerialization.isValidJSONObject(value),
+           let data = try? JSONSerialization.data(withJSONObject: value),
            let text = String(data: data, encoding: .utf8) {
             return String(text.prefix(300))
         }
