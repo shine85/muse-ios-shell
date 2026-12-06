@@ -171,16 +171,34 @@ final class WebViewModel: ObservableObject {
               failedJs: failed,
               menuBtn: btnInfo
             };
+            report.tapOverlay = !!document.getElementById('shellMenuTap');
             if (target) {
               var beforeLen = document.body.innerHTML.length;
               var beforeAside = document.querySelectorAll('aside').length;
+              var beforeEls = Array.prototype.slice.call(document.querySelectorAll('*'));
               try { target.click(); } catch (e) {}
               setTimeout(function() {
+                var afterEls = document.querySelectorAll('*');
+                var newEls = [];
+                for (var i = 0; i < afterEls.length && newEls.length < 12; i++) {
+                  if (beforeEls.indexOf(afterEls[i]) < 0) {
+                    var el = afterEls[i];
+                    var r2 = el.getBoundingClientRect();
+                    var s2 = getComputedStyle(el);
+                    newEls.push(el.tagName + '.' + String(el.className).slice(0, 40) +
+                      ' rect=[' + Math.round(r2.left) + ',' + Math.round(r2.top) + ',' + Math.round(r2.width) + 'x' + Math.round(r2.height) + ']' +
+                      ' pos=' + s2.position + ' z=' + s2.zIndex + ' vis=' + s2.visibility + ' op=' + s2.opacity);
+                  }
+                }
                 report.clickTest = {
                   htmlLenBefore: beforeLen,
                   htmlLenAfter: document.body.innerHTML.length,
                   asideBefore: beforeAside,
                   asideAfter: document.querySelectorAll('aside').length,
+                  newEls: newEls,
+                  hitAtDrawer: document.elementsFromPoint(60, 300).slice(0, 4).map(function(el) {
+                    return el.tagName + '.' + String(el.className).slice(0, 30);
+                  }),
                   errorsAfter: window.__shellErrors || []
                 };
                 post(report);
