@@ -697,6 +697,13 @@ struct WebView: UIViewRepresentable {
           }
           function fix() {
             try {
+              if (window.top !== window) {
+                var bsw = Math.max(document.body ? document.body.scrollWidth : 0, document.documentElement ? document.documentElement.scrollWidth : 0);
+                if (document.body && bsw > window.innerWidth + 4 && !document.body.style.zoom) {
+                  document.body.style.zoom = (window.innerWidth / bsw).toFixed(3);
+                }
+                return;
+              }
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
