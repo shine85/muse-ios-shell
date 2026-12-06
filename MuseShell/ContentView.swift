@@ -150,6 +150,9 @@ struct DebugView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button("刷新") { Task { text = await model.pageErrors() } }
                 }
+                ToolbarItem(placement: .bottomBar) {
+                    Button("扫描脚本语法") { Task { text = await model.scanChunks() } }
+                }
             }
             .task { text = await model.pageErrors() }
         }
