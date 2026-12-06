@@ -709,6 +709,13 @@ struct WebView: UIViewRepresentable {
                 document.documentElement.appendChild(tap);
               }
               tap.style.display = dockOpen() ? 'none' : 'block';
+              var vv = window.visualViewport;
+              var compLayer = document.querySelector('[data-hatch-shell-composer-layer]');
+              if (vv && compLayer) {
+                var cr = compLayer.getBoundingClientRect();
+                var covered = cr.bottom - (vv.offsetTop + vv.height);
+                document.documentElement.style.setProperty('--shell-kb', covered > 0 ? Math.round(covered) + 'px' : '0px');
+              }
               var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
               for (var di = 0; di < dialogs.length; di++) {
                 var dlg = dialogs[di];
@@ -1218,7 +1225,6 @@ struct WebView: UIViewRepresentable {
                       let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
                 wv.scrollView.contentInset.bottom = frame.height
                 wv.scrollView.verticalScrollIndicatorInsets.bottom = frame.height
-                wv.evaluateJavaScript("document.documentElement.style.setProperty('--shell-kb', '\(Int(frame.height))px');", completionHandler: nil)
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
                     wv.evaluateJavaScript("if(document.activeElement){document.activeElement.scrollIntoView({block:'center'});}", completionHandler: nil)
                 }
@@ -1227,7 +1233,6 @@ struct WebView: UIViewRepresentable {
                 guard let self, let wv = self.observedWebView else { return }
                 wv.scrollView.contentInset.bottom = 0
                 wv.scrollView.verticalScrollIndicatorInsets.bottom = 0
-                wv.evaluateJavaScript("document.documentElement.style.setProperty('--shell-kb', '0px');", completionHandler: nil)
             })
             progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
                 Task { @MainActor in
