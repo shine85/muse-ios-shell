@@ -756,8 +756,28 @@ struct WebView: UIViewRepresentable {
               }, 400);
             } catch (err) {}
           }, true);
+          function pinHeader() {
+            try {
+              var b = findMenuBtn();
+              if (!b) return;
+              var ha = b.parentElement;
+              while (ha && ha !== document.body) {
+                var cs = getComputedStyle(ha);
+                var r = ha.getBoundingClientRect();
+                if ((cs.position === 'absolute' || cs.position === 'fixed') && r.width >= window.innerWidth - 2) {
+                  var y = window.scrollY || 0;
+                  ha.style.transform = y > 0 ? 'translateY(' + Math.round(y) + 'px)' : '';
+                  break;
+                }
+                ha = ha.parentElement;
+              }
+            } catch (e) {}
+          }
+          window.addEventListener('scroll', pinHeader, { passive: true });
+          if (window.visualViewport) window.visualViewport.addEventListener('scroll', pinHeader);
           fix();
-          setInterval(fix, 800);
+          pinHeader();
+          setInterval(function() { fix(); pinHeader(); }, 800);
         })();
         """
         let menuFixScript = WKUserScript(source: menuPointerFix, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
