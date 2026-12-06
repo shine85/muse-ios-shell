@@ -618,12 +618,20 @@ struct WebView: UIViewRepresentable {
           function tapBtn(btn) {
             try { btn.click(); } catch (e) {}
           }
+          function dockOpen() {
+            var dock = document.querySelector('[data-hatch-dock]');
+            return !!(dock && dock.querySelector('nav'));
+          }
+          function closeDock() {
+            var b = findMenuBtn();
+            if (b && dockOpen()) tapBtn(b);
+          }
           function fix() {
             try {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]{display:flex !important;z-index:2147483646 !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;z-index:2147483646 !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -633,8 +641,9 @@ struct WebView: UIViewRepresentable {
                 if (cs.position === 'static') btn.style.position = 'relative';
                 btn.style.zIndex = '2147483647';
               }
-              if (!document.getElementById('shellMenuTap')) {
-                var tap = document.createElement('div');
+              var tap = document.getElementById('shellMenuTap');
+              if (!tap) {
+                tap = document.createElement('div');
                 tap.id = 'shellMenuTap';
                 tap.style.cssText = 'position:fixed;left:0;top:0;width:110px;height:60px;z-index:2147483647;background:transparent;';
                 tap.addEventListener('click', function() {
@@ -646,8 +655,20 @@ struct WebView: UIViewRepresentable {
                 });
                 document.documentElement.appendChild(tap);
               }
+              tap.style.display = dockOpen() ? 'none' : 'block';
+              if (window.__shellHref && window.__shellHref !== location.href && dockOpen()) {
+                closeDock();
+              }
+              window.__shellHref = location.href;
             } catch (e) {}
           }
+          document.addEventListener('click', function(e) {
+            try {
+              if (!dockOpen()) return;
+              var dock = document.querySelector('[data-hatch-dock]');
+              if (dock && !dock.contains(e.target)) closeDock();
+            } catch (err) {}
+          }, true);
           fix();
           setInterval(fix, 800);
         })();
