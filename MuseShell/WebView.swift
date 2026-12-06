@@ -717,6 +717,11 @@ struct WebView: UIViewRepresentable {
                 }
                 try {
                   var fdoc = frames[fi].contentDocument;
+                  if (fdoc && fdoc.contentType && fdoc.contentType.indexOf('pdf') >= 0) {
+                    if (fdoc.body && fdoc.body.style.zoom) fdoc.body.style.zoom = '';
+                    fWhy = 'pdf-skip';
+                    fHandled = true;
+                  }
                   if (!fHandled && fdoc && fdoc.body) {
                     var contentW = Math.max(fdoc.body.scrollWidth, fdoc.documentElement ? fdoc.documentElement.scrollWidth : 0);
                     if (!fdoc.body.style.zoom) {
