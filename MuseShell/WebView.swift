@@ -804,9 +804,21 @@ struct WebView: UIViewRepresentable {
                 if (fPar && fPar.clientWidth > 0) visibleW = Math.min(visibleW, fPar.clientWidth);
                 var fHandled = false;
                 var fWhy = 'nodoc';
+                if (fcw > visibleW + 4) {
+                  var tScale = visibleW / fcw;
+                  var tH = frames[fi].clientHeight;
+                  var tWant = 'scale(' + tScale.toFixed(3) + ')';
+                  if (frames[fi].style.transform !== tWant) {
+                    frames[fi].style.transform = tWant;
+                    frames[fi].style.transformOrigin = 'top left';
+                    if (tH > 0) frames[fi].style.marginBottom = (-Math.round(tH * (1 - tScale))) + 'px';
+                  }
+                  fWhy = 'transform scale=' + tScale.toFixed(3);
+                  fHandled = true;
+                }
                 try {
                   var fdoc = frames[fi].contentDocument;
-                  if (fdoc && fdoc.body) {
+                  if (!fHandled && fdoc && fdoc.body) {
                     var contentW = Math.max(fdoc.body.scrollWidth, fdoc.documentElement ? fdoc.documentElement.scrollWidth : 0);
                     if (!fdoc.body.style.zoom) {
                       var desc = fdoc.body.querySelectorAll('*');
