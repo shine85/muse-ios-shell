@@ -99,14 +99,18 @@ struct LoginView: View {
         busy = true
         statusText = nil
         do {
-            try await AuthClient.shared.verifyCode(
+            let diagnostic = try await AuthClient.shared.verifyCode(
                 identifier: identifier.trimmingCharacters(in: .whitespaces),
                 code: code.trimmingCharacters(in: .whitespaces)
             )
             await AuthClient.shared.syncCookiesToWebView()
             model.reload()
-            statusText = "登录成功"
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
+            if diagnostic.contains("/api/session HTTP 200") {
+                statusText = "登录成功"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
+            } else {
+                statusText = "接口走完但会话未生效，诊断：\n\(diagnostic)"
+            }
         } catch {
             statusText = "登录失败：\(error.localizedDescription)"
         }
