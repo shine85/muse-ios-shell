@@ -7,6 +7,7 @@ final class WebViewModel: ObservableObject {
     @Published var isLoading: Bool = true
     @Published var progress: Double = 0
     @Published var errorMessage: String?
+    @Published var debugText: String = "点「扫描脚本语法」开始"
 
     weak var webView: WKWebView?
 
@@ -18,46 +19,53 @@ final class WebViewModel: ObservableObject {
     /// Debug helper: fetch the page's JS chunks and look for syntax that
     /// older WebKit cannot parse (class static blocks, import attributes,
     /// regex v flag, using declarations, import.meta.resolve).
-    func scanChunks() async -> String {
-        guard let webView else { return "网页还没加载" }
+    /// Results come back through the "shellDebug" script message handler
+    /// into `debugText` (callAsyncJavaScript returns nil for long fetches).
+    func scanChunks() {
+        guard let webView else { debugText = "网页还没加载"; return }
+        debugText = "扫描中…"
         let js = """
-        try {
-          const urls = new Set();
-          document.querySelectorAll('script[src]').forEach(s => urls.add(s.src));
-          const patterns = {
-            staticBlock: /static\\s*\\{/g,
-            importWith: /\\bwith\\s*\\{\\s*type/g,
-            importAssert: /\\bassert\\s*\\{\\s*type/g,
-            usingDecl: /\\busing\\s+[A-Za-z_$][\\w$]*\\s*=/g,
-            awaitUsing: /\\bawait\\s+using\\s/g,
-            regexVFlag: /\\/(?:\\\\.|[^\\/\\\\\\n])+\\/[a-z]*v[a-z]*/g,
-            importMetaResolve: /import\\.meta\\.resolve/g,
-            duplicateNamedGroups: /\\(\\?<([A-Za-z_$][\\w$]*)>/g
-          };
-          const report = [];
-          for (const u of urls) {
-            try {
-              const t = await (await fetch(u)).text();
-              const hits = {};
-              for (const [name, re] of Object.entries(patterns)) {
-                const found = t.match(re);
-                if (found) hits[name] = found.slice(0, 3);
-              }
-              if (Object.keys(hits).length) {
-                report.push({ url: u.split('/').pop(), size: t.length, hits: hits });
-              }
-            } catch (e) {}
+        (async function() {
+          function post(obj) {
+            try { window.webkit.messageHandlers.shellDebug.postMessage(JSON.stringify(obj, null, 1)); } catch (e) {}
           }
-          return JSON.stringify({ scripts: urls.size, report: report }, null, 1);
-        } catch (e) {
-          return JSON.stringify({ error: String(e) });
-        }
+          try {
+            const urls = new Set();
+            document.querySelectorAll('script[src]').forEach(s => urls.add(s.src));
+            const patterns = {
+              staticBlock: /static\\s*\\{/g,
+              importWith: /\\bwith\\s*\\{\\s*type/g,
+              importAssert: /\\bassert\\s*\\{\\s*type/g,
+              usingDecl: /\\busing\\s+[A-Za-z_$][\\w$]*\\s*=/g,
+              awaitUsing: /\\bawait\\s+using\\s/g,
+              regexVFlag: /\\/(?:\\\\.|[^\\/\\\\\\n])+\\/[a-z]*v[a-z]*/g,
+              importMetaResolve: /import\\.meta\\.resolve/g,
+              duplicateNamedGroups: /\\(\\?<([A-Za-z_$][\\w$]*)>/g
+            };
+            const report = [];
+            for (const u of urls) {
+              try {
+                const t = await (await fetch(u)).text();
+                const hits = {};
+                for (const [name, re] of Object.entries(patterns)) {
+                  const found = t.match(re);
+                  if (found) hits[name] = found.slice(0, 3);
+                }
+                if (Object.keys(hits).length) {
+                  report.push({ url: u.split('/').pop(), size: t.length, hits: hits });
+                }
+              } catch (e) {}
+            }
+            post({ scripts: urls.size, report: report });
+          } catch (e) {
+            post({ error: String(e) });
+          }
+        })();
         """
-        do {
-            let result = try await webView.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page)
-            return (result as? String) ?? "无结果"
-        } catch {
-            return "扫描失败：\(error.localizedDescription)"
+        webView.evaluateJavaScript(js) { [weak self] _, error in
+            if let error {
+                Task { @MainActor in self?.debugText = "启动扫描失败：\(error.localizedDescription)" }
+            }
         }
     }
 
@@ -251,6 +259,7 @@ struct WebView: UIViewRepresentable {
         """
         let errorScript = WKUserScript(source: errorHook, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(errorScript)
+        config.userContentController.add(context.coordinator, name: "shellDebug")
 
         let webView = WKWebView(frame: .zero, configuration: config)
         // Present as Mobile Safari so web login flows don't treat the shell as an unsupported webview.
@@ -278,7 +287,11 @@ struct WebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "shellDebug", let text = message.body as? String else { return }
+            Task { @MainActor in model.debugText = text }
+        }
         private let model: WebViewModel
         private var progressObservation: NSKeyValueObservation?
         private var loadingObservation: NSKeyValueObservation?
