@@ -495,11 +495,18 @@ struct WebView: UIViewRepresentable {
           // happens on the next overlay tap.
           function forceEl(el, css) {
             window.__shellForced = window.__shellForced || [];
+            var entry = null;
             for (var i = 0; i < window.__shellForced.length; i++) {
-              if (window.__shellForced[i].el === el) return;
+              if (window.__shellForced[i].el === el) { entry = window.__shellForced[i]; break; }
             }
-            window.__shellForced.push({ el: el, orig: el.style.cssText });
-            el.style.cssText += css;
+            if (!entry) {
+              entry = { el: el, orig: el.style.cssText, css: css };
+              window.__shellForced.push(entry);
+            }
+            // React re-renders can wipe inline styles; re-apply if gone.
+            if (el.style.cssText.indexOf('2147483646') < 0 && el.style.cssText.indexOf('width:100%') < 0) {
+              el.style.cssText = entry.orig + entry.css;
+            }
           }
           function rescuePanel() {
             try {
@@ -517,7 +524,7 @@ struct WebView: UIViewRepresentable {
                 var top = chain[chain.length - 1];
                 forceEl(top, ';display:block !important;position:fixed !important;left:0 !important;top:0 !important;height:100% !important;width:min(85vw,340px) !important;transform:none !important;translate:none !important;visibility:visible !important;opacity:1 !important;z-index:2147483646 !important;pointer-events:auto !important;');
                 for (var c = 0; c < chain.length - 1; c++) {
-                  forceEl(chain[c], ';width:100% !important;height:100% !important;visibility:visible !important;opacity:1 !important;');
+                  forceEl(chain[c], ';display:block !important;width:100% !important;height:100% !important;transform:none !important;translate:none !important;scale:none !important;visibility:visible !important;opacity:1 !important;overflow:visible !important;');
                 }
                 var q = top.parentElement;
                 while (q && q !== document.body) {
@@ -541,6 +548,7 @@ struct WebView: UIViewRepresentable {
           }
           function fix() {
             try {
+              if (panelForced()) rescuePanel();
               var btn = findMenuBtn();
               if (btn) {
                 var cs = getComputedStyle(btn);
