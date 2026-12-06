@@ -2,12 +2,33 @@ import SwiftUI
 
 struct ContentView: View {
     @StateObject private var model = WebViewModel()
+    @State private var showCookieImport = false
     private let homeURL = URL(string: "https://muse.ai")!
 
     var body: some View {
         ZStack(alignment: .top) {
             WebView(url: homeURL, model: model)
                 .ignoresSafeArea(edges: .bottom)
+
+            VStack {
+                Spacer()
+                HStack {
+                    Spacer()
+                    Button {
+                        showCookieImport = true
+                    } label: {
+                        Image(systemName: "gearshape.fill")
+                            .font(.system(size: 18))
+                            .padding(10)
+                            .background(.ultraThinMaterial, in: Circle())
+                    }
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 22)
+                }
+            }
+            .sheet(isPresented: $showCookieImport) {
+                CookieImportView(model: model)
+            }
 
             if model.isLoading {
                 ProgressView(value: model.progress)
@@ -33,6 +54,50 @@ struct ContentView: View {
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
                 .padding()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+}
+
+struct CookieImportView: View {
+    @ObservedObject var model: WebViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var resultText: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("把电脑浏览器里 muse.ai 的登录 Cookie 粘贴到下面，导入后自动刷新。Cookie 只存在这台手机的 App 里，不会上传。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                TextEditor(text: $text)
+                    .font(.system(.footnote, design: .monospaced))
+                    .frame(minHeight: 180)
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.secondary.opacity(0.3)))
+                if let resultText {
+                    Text(resultText)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Button("导入并刷新") {
+                    let count = model.importCookies(from: text)
+                    resultText = count > 0 ? "已导入 \(count) 个 Cookie，正在刷新…" : "没识别到 Cookie，检查粘贴内容"
+                    if count > 0 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { dismiss() }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("导入登录 Cookie")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { dismiss() }
+                }
             }
         }
     }
