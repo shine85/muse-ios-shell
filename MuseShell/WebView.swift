@@ -783,6 +783,10 @@ struct WebView: UIViewRepresentable {
                 (window.__shellErrors = window.__shellErrors || []).push('shell: iframes: ' + fInfo.join(' | '));
               }
               for (var fi = 0; fi < frames.length; fi++) {
+                var fcw = frames[fi].clientWidth;
+                if (fcw > 0 && fcw < 800 && !frames[fi].style.zoom) {
+                  frames[fi].style.zoom = (fcw / 800).toFixed(3);
+                }
                 try {
                   var fdoc = frames[fi].contentDocument;
                   if (!fdoc || !fdoc.body) continue;
