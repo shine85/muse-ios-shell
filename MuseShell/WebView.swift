@@ -677,7 +677,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;bottom:calc(16px + var(--shell-kb,0px)) !important;}[data-slot="dialog-content"]{width:100vw !important;max-width:100vw !important;height:100dvh !important;max-height:100dvh !important;}[data-slot="dialog-content"]>div{flex-direction:column !important;overflow-y:auto !important;}[data-slot="dialog-content"]>div>*{width:100% !important;max-width:100% !important;flex:none !important;}[data-slot="dialog-content"]:has(nav)>div>div{flex-direction:column !important;overflow-y:auto !important;}[data-slot="dialog-content"]:has(nav)>div>div>*{width:100% !important;max-width:100% !important;flex:none !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;bottom:16px !important;}[data-slot="dialog-content"]{width:100vw !important;max-width:100vw !important;height:100dvh !important;max-height:100dvh !important;}[data-slot="dialog-content"]>div{flex-direction:column !important;overflow-y:auto !important;}[data-slot="dialog-content"]>div>*{width:100% !important;max-width:100% !important;flex:none !important;}[data-slot="dialog-content"]:has(nav)>div>div{flex-direction:column !important;overflow-y:auto !important;}[data-slot="dialog-content"]:has(nav)>div>div>*{width:100% !important;max-width:100% !important;flex:none !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -712,12 +712,6 @@ struct WebView: UIViewRepresentable {
               }
               tap.style.display = dockOpen() ? 'none' : 'block';
               var vv = window.visualViewport;
-              var compLayer = document.querySelector('[data-hatch-shell-composer-layer]');
-              if (vv && compLayer) {
-                var cr = compLayer.getBoundingClientRect();
-                var covered = cr.bottom - (vv.offsetTop + vv.height);
-                document.documentElement.style.setProperty('--shell-kb', covered > 0 ? Math.round(covered) + 'px' : '0px');
-              }
               if (btn) {
                 var ha = btn.parentElement;
                 while (ha && ha !== document.body) {
@@ -1253,11 +1247,6 @@ struct WebView: UIViewRepresentable {
                     wv.frame.size.height = max(base - frame.height, 200)
                 }
                 wv.evaluateJavaScript("window.__shellKbUp = true;", completionHandler: nil)
-                for delay in [0.35, 0.9] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                        wv.evaluateJavaScript("if(document.activeElement){document.activeElement.scrollIntoView({block:'center'});}", completionHandler: nil)
-                    }
-                }
             })
             keyboardObservers.append(nc.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
                 guard let self, let wv = self.observedWebView else { return }
