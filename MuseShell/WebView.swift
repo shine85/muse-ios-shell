@@ -799,25 +799,31 @@ struct WebView: UIViewRepresentable {
               }
               for (var fi = 0; fi < frames.length; fi++) {
                 var fcw = frames[fi].clientWidth;
-                if (fcw > 0 && fcw < 800 && !frames[fi].dataset.shellScaled) {
+                var visibleW = window.innerWidth;
+                var fPar = frames[fi].parentElement;
+                if (fPar && fPar.clientWidth > 0) visibleW = Math.min(visibleW, fPar.clientWidth);
+                var fHandled = false;
+                try {
+                  var fdoc = frames[fi].contentDocument;
+                  if (fdoc && fdoc.body) {
+                    var contentW = Math.max(fdoc.body.scrollWidth, fdoc.documentElement ? fdoc.documentElement.scrollWidth : 0);
+                    if (contentW > visibleW + 4 && !fdoc.body.style.zoom) {
+                      fdoc.body.style.zoom = (visibleW / contentW).toFixed(3);
+                      (window.__shellErrors = window.__shellErrors || []).push('shell: iframe body zoom contentW=' + contentW + ' visibleW=' + visibleW);
+                    }
+                    fHandled = true;
+                  }
+                } catch (e) {}
+                if (!fHandled && fcw > visibleW + 4 && !frames[fi].dataset.shellScaled) {
                   frames[fi].dataset.shellScaled = '1';
-                  var fScale = fcw / 800;
+                  var fScale = visibleW / fcw;
                   var fch = frames[fi].clientHeight;
-                  frames[fi].style.width = '800px';
+                  frames[fi].style.width = fcw + 'px';
                   if (fch > 0) frames[fi].style.height = Math.round(fch / fScale) + 'px';
                   frames[fi].style.transform = 'scale(' + fScale.toFixed(3) + ')';
                   frames[fi].style.transformOrigin = 'top left';
-                  (window.__shellErrors = window.__shellErrors || []).push('shell: iframe scaled fcw=' + fcw + ' scale=' + fScale.toFixed(3));
+                  (window.__shellErrors = window.__shellErrors || []).push('shell: iframe transform fcw=' + fcw + ' visibleW=' + visibleW + ' scale=' + fScale.toFixed(3));
                 }
-                try {
-                  var fdoc = frames[fi].contentDocument;
-                  if (!fdoc || !fdoc.body) continue;
-                  var fw = frames[fi].clientWidth;
-                  var fsw = Math.max(fdoc.body.scrollWidth, fdoc.documentElement ? fdoc.documentElement.scrollWidth : 0);
-                  if (fw > 0 && fsw > fw + 4 && !fdoc.body.style.zoom) {
-                    fdoc.body.style.zoom = (fw / fsw).toFixed(3);
-                  }
-                } catch (e) {}
               }
               var viewers = document.querySelectorAll('[class*="viewer"], [class*="preview"], [class*="artifact"], [data-testid*="artifact"], [data-testid*="preview"]');
               for (var vi = 0; vi < viewers.length; vi++) {
