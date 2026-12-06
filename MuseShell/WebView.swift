@@ -803,17 +803,24 @@ struct WebView: UIViewRepresentable {
                 var fPar = frames[fi].parentElement;
                 if (fPar && fPar.clientWidth > 0) visibleW = Math.min(visibleW, fPar.clientWidth);
                 var fHandled = false;
+                var fWhy = 'nodoc';
                 try {
                   var fdoc = frames[fi].contentDocument;
                   if (fdoc && fdoc.body) {
                     var contentW = Math.max(fdoc.body.scrollWidth, fdoc.documentElement ? fdoc.documentElement.scrollWidth : 0);
+                    fWhy = 'contentW=' + contentW + ' bodyZoom=' + (fdoc.body.style.zoom || 'none');
                     if (contentW > visibleW + 4 && !fdoc.body.style.zoom) {
                       fdoc.body.style.zoom = (visibleW / contentW).toFixed(3);
-                      (window.__shellErrors = window.__shellErrors || []).push('shell: iframe body zoom contentW=' + contentW + ' visibleW=' + visibleW);
+                      fWhy += ' -> zoomed';
                     }
                     fHandled = true;
                   }
-                } catch (e) {}
+                } catch (e) { fWhy = 'xorigin'; }
+                var fKey = fcw + '/' + visibleW + '/' + fWhy;
+                if (frames[fi].dataset.shellKey !== fKey) {
+                  frames[fi].dataset.shellKey = fKey;
+                  (window.__shellErrors = window.__shellErrors || []).push('shell: frame[' + fi + '] fcw=' + fcw + ' visibleW=' + visibleW + ' ' + fWhy);
+                }
                 if (!fHandled && fcw > visibleW + 4 && !frames[fi].dataset.shellScaled) {
                   frames[fi].dataset.shellScaled = '1';
                   var fScale = visibleW / fcw;
