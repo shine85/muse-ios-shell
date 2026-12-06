@@ -18,6 +18,7 @@ final class AuthClient {
     private var twoFactorMethodType: String?
     private var passwordKeyId: Int?
     private var passwordPublicKey: String?
+    private var flowState: String?
 
     private let baseURL = URL(string: "https://muse.ai")!
     private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
@@ -78,6 +79,9 @@ final class AuthClient {
         await syncCookiesFromWebView()
         try await get(baseURL.appendingPathComponent("/"))
         try await restart()
+        if flowState == "new" {
+            _ = try await postJSON(path: "/api/auth/native/start", body: [:], includeCSRF: true)
+        }
         _ = try await sendOTP(identifier: identifier)
         guard let keyId = passwordKeyId, let publicKey = passwordPublicKey else {
             throw AuthError.message("服务器没给密码加密密钥")
@@ -206,6 +210,7 @@ final class AuthClient {
             throw AuthError.message("restart 未返回 csrf_token")
         }
         csrfToken = token
+        flowState = json["flow_state"] as? String
         if let encryption = json["password_encryption"] as? [String: Any] {
             passwordKeyId = encryption["key_id"] as? Int
             passwordPublicKey = encryption["public_key"] as? String
