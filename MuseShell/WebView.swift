@@ -830,6 +830,26 @@ struct WebView: UIViewRepresentable {
           }
           window.addEventListener('scroll', pinHeader, { passive: true });
           if (window.visualViewport) window.visualViewport.addEventListener('scroll', pinHeader);
+          document.addEventListener('click', function(e) {
+            try {
+              var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
+              if (!a) return;
+              var href = a.getAttribute('href') || '';
+              if (href.indexOf('blob:') !== 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              var name = a.getAttribute('download') || 'download';
+              fetch(href).then(function(r) { return r.blob(); }).then(function(b) {
+                var reader = new FileReader();
+                reader.onload = function() {
+                  var dataUrl = String(reader.result || '');
+                  var b64 = dataUrl.split(',')[1] || '';
+                  try { window.webkit.messageHandlers.shellDownload.postMessage({ name: name, data: b64 }); } catch (err) {}
+                };
+                reader.readAsDataURL(b);
+              }).catch(function() {});
+            } catch (err) {}
+          }, true);
           fix();
           pinHeader();
           setInterval(function() { fix(); pinHeader(); }, 800);
@@ -865,6 +885,7 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(errorScript)
 
         config.userContentController.add(context.coordinator, name: "shellDebug")
+        config.userContentController.add(context.coordinator, name: "shellDownload")
 
         // iOS 16.2 WebKit cannot parse class static blocks (`static{...}`,
         // Safari 16.4+), which two muse.ai chunks use, killing the main UI.
@@ -1282,6 +1303,25 @@ struct WebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "shellDownload" {
+                guard let dict = message.body as? [String: Any],
+                      let name = dict["name"] as? String,
+                      let b64 = dict["data"] as? String,
+                      let data = Data(base64Encoded: b64) else { return }
+                let fm = FileManager.default
+                guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
+                let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
+                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                let safeName = name.replacingOccurrences(of: "/", with: "_")
+                let dest = dir.appendingPathComponent(safeName.isEmpty ? "download" : safeName)
+                do {
+                    try data.write(to: dest)
+                    Task { @MainActor in model.shareURL = dest }
+                } catch {
+                    Task { @MainActor in model.debugText = "下载保存失败：\(error.localizedDescription)" }
+                }
+                return
+            }
             guard message.name == "shellDebug", let text = message.body as? String else { return }
             Task { @MainActor in model.debugText = text }
         }
