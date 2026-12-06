@@ -1,15 +1,22 @@
 import Foundation
 import WebKit
 
-/// Native login client for auth.muse.ai (email/phone + verification code).
-/// Endpoint details are filled in from a HAR capture of the real web login
-/// flow; see the TODO markers. Cookies obtained here are copied into the
-/// web view's cookie store so the shell opens already signed in.
+/// Native login client for muse.ai (email/phone + verification code),
+/// replicating the web login HTTP flow:
+///   GET / -> POST /api/auth/native/restart -> POST /api/auth/native/send-otp
+///   -> POST /api/auth/native/confirm-otp -> POST auth.meta.com/hatch/session/bootstrap/
+/// Session cookies collected along the way are copied into the WKWebView
+/// cookie store so the shell opens already signed in.
 final class AuthClient {
     static let shared = AuthClient()
 
     private let session: URLSession
     private let cookieStorage = HTTPCookieStorage.shared
+    private var csrfToken: String?
+    private var waterfallId = UUID().uuidString.lowercased()
+
+    private let baseURL = URL(string: "https://muse.ai")!
+    private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
     private init() {
         let config = URLSessionConfiguration.default
@@ -26,19 +33,32 @@ final class AuthClient {
         }
     }
 
-    /// Step 1: ask the server to send a verification code to the email/phone.
-    func requestCode(identifier: String) async throws {
-        // TODO(from HAR): real endpoint, method, headers and body fields.
-        // Expected shape: GET the auth page first to collect anti-bot tokens
-        // (lsd / jazoest / csrf) and initial cookies, then POST the identifier.
-        throw AuthError.message("接口待抓包确认")
+    struct SendOTPResult {
+        let flow: String?
+        let passwordLoginAvailable: Bool
+        let hasMuseAccount: Bool
     }
 
-    /// Step 2: submit the verification code; on success the session cookies
-    /// are copied into the WKWebView cookie store.
+    // MARK: - Public flow
+
+    /// Step 1: bootstrap cookies + CSRF, then ask the server to send a code.
+    func requestCode(identifier: String) async throws -> SendOTPResult {
+        try await get(baseURL.appendingPathComponent("/"))
+        try await restart()
+        return try await sendOTP(identifier: identifier)
+    }
+
+    /// Step 2: submit the code; on success exchange the Meta session and
+    /// sync cookies into the web view.
     func verifyCode(identifier: String, code: String) async throws {
-        // TODO(from HAR): real endpoint, method, headers and body fields.
-        throw AuthError.message("接口待抓包确认")
+        let json = try await confirmOTP(code: code)
+        if let session = json["auth_meta_session"] as? [String: Any],
+           let token = session["frl_access_token"] as? String {
+            try await bootstrap(frlAccessToken: token)
+        } else if (json["registration_state"] as? String) == "completion_required" {
+            throw AuthError.message("服务器返回注册补全流程，这个账号可能还没完成 Muse 注册")
+        }
+        await syncCookiesToWebView()
     }
 
     /// Copy every cookie from the URLSession storage into the web view store.
@@ -49,12 +69,69 @@ final class AuthClient {
         }
     }
 
-    // MARK: - Helpers ready for the HAR-driven implementation
+    // MARK: - Endpoints
 
-    func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+    private func restart() async throws {
+        waterfallId = UUID().uuidString.lowercased()
+        let json = try await postJSON(path: "/api/auth/native/restart",
+                                      body: ["resume": false],
+                                      includeCSRF: false)
+        guard let token = json["csrf_token"] as? String else {
+            throw AuthError.message("restart 未返回 csrf_token")
+        }
+        csrfToken = token
+    }
+
+    private func sendOTP(identifier: String) async throws -> SendOTPResult {
+        let region = Locale.current.regionCode ?? "US"
+        let json = try await postJSON(path: "/api/auth/native/send-otp",
+                                      body: ["contact_point": identifier, "region": region],
+                                      includeCSRF: true)
+        return SendOTPResult(
+            flow: json["flow"] as? String,
+            passwordLoginAvailable: (json["password_login_available"] as? Bool) ?? false,
+            hasMuseAccount: (json["has_muse_account"] as? Bool) ?? false
+        )
+    }
+
+    private func confirmOTP(code: String) async throws -> [String: Any] {
+        do {
+            return try await postJSON(path: "/api/auth/native/confirm-otp",
+                                      body: ["otp_code": code,
+                                             "remember_device": true,
+                                             "supports_muse_link_transparency": true],
+                                      includeCSRF: true)
+        } catch let error as AuthError {
+            // CSRF self-heal: restart once and retry (documented behavior).
+            if case .message(let text) = error, text.contains("csrfFailed") {
+                try await restart()
+                return try await postJSON(path: "/api/auth/native/confirm-otp",
+                                          body: ["otp_code": code,
+                                                 "remember_device": true,
+                                                 "supports_muse_link_transparency": true],
+                                          includeCSRF: true)
+            }
+            throw error
+        }
+    }
+
+    private func bootstrap(frlAccessToken: String) async throws {
+        let url = URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!
         var request = URLRequest(url: url)
-        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-                         forHTTPHeaderField: "User-Agent")
+        request.httpMethod = "POST"
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let encoded = frlAccessToken.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? frlAccessToken
+        request.httpBody = "frl_access_token=\(encoded)".data(using: .utf8)
+        _ = try await session.data(for: request) // redirects followed; cookies stored
+    }
+
+    // MARK: - HTTP helpers
+
+    @discardableResult
+    private func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url)
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw AuthError.message("响应异常")
@@ -62,13 +139,30 @@ final class AuthClient {
         return (data, http)
     }
 
-    /// Extract a token value from HTML by regex capture group 1.
-    func extractToken(from html: String, pattern: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
-        let range = NSRange(html.startIndex..., in: html)
-        guard let match = regex.firstMatch(in: html, range: range),
-              match.numberOfRanges > 1,
-              let tokenRange = Range(match.range(at: 1), in: html) else { return nil }
-        return String(html[tokenRange])
+    private func postJSON(path: String, body: [String: Any], includeCSRF: Bool) async throws -> [String: Any] {
+        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
+        request.setValue("https://muse.ai/", forHTTPHeaderField: "Referer")
+        request.setValue(waterfallId, forHTTPHeaderField: "X-Hatch-Waterfall-Id")
+        request.setValue("login_home", forHTTPHeaderField: "X-Hatch-Caa-Reg-Entry-Point")
+        if includeCSRF, let csrfToken {
+            request.setValue(csrfToken, forHTTPHeaderField: "X-Hatch-CSRF-Token")
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw AuthError.message("响应异常")
+        }
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard (200..<300).contains(http.statusCode) else {
+            let type = (json["type"] as? String) ?? "HTTP \(http.statusCode)"
+            let detail = (json["detail"] as? String) ?? ""
+            throw AuthError.message(detail.isEmpty ? type : "\(type)：\(detail)")
+        }
+        return json
     }
 }
