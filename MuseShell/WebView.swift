@@ -711,29 +711,7 @@ struct WebView: UIViewRepresentable {
                 document.documentElement.appendChild(tap);
               }
               tap.style.display = dockOpen() ? 'none' : 'block';
-              var vv = window.visualViewport;
-              if (btn) {
-                var ha = btn.parentElement;
-                while (ha && ha !== document.body) {
-                  var hr = ha.getBoundingClientRect();
-                  var hcs = getComputedStyle(ha);
-                  if ((hcs.position === 'absolute' || hcs.position === 'fixed') && hr.width >= window.innerWidth - 2) {
-                    if (window.__shellKbUp) {
-                      var off = Math.max(window.scrollY || 0, vv ? vv.offsetTop : 0);
-                      ha.style.transform = 'translateY(' + Math.round(off) + 'px)';
-                      ha.style.opacity = '1';
-                      ha.style.visibility = 'visible';
-                    } else {
-                      ha.style.transform = 'none';
-                      ha.style.opacity = '';
-                      ha.style.visibility = '';
-                      if ((window.scrollY || 0) > 0) window.scrollTo(0, 0);
-                    }
-                    break;
-                  }
-                  ha = ha.parentElement;
-                }
-              }
+              if ((window.scrollY || 0) > 0) window.scrollTo(0, 0);
               var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
               for (var di = 0; di < dialogs.length; di++) {
                 var dlg = dialogs[di];
@@ -1228,8 +1206,6 @@ struct WebView: UIViewRepresentable {
         private var progressObservation: NSKeyValueObservation?
         private var loadingObservation: NSKeyValueObservation?
         private weak var observedWebView: WKWebView?
-        private var keyboardObservers: [NSObjectProtocol] = []
-        private var baseWebHeight: CGFloat?
         weak var refreshControl: UIRefreshControl?
 
         init(model: WebViewModel) {
@@ -1238,24 +1214,6 @@ struct WebView: UIViewRepresentable {
 
         func observe(_ webView: WKWebView) {
             observedWebView = webView
-            let nc = NotificationCenter.default
-            keyboardObservers.append(nc.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] note in
-                guard let self, let wv = self.observedWebView,
-                      let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-                if self.baseWebHeight == nil { self.baseWebHeight = wv.frame.height }
-                if let base = self.baseWebHeight {
-                    wv.frame.size.height = max(base - frame.height, 200)
-                }
-                wv.evaluateJavaScript("window.__shellKbUp = true;", completionHandler: nil)
-            })
-            keyboardObservers.append(nc.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
-                guard let self, let wv = self.observedWebView else { return }
-                if let base = self.baseWebHeight {
-                    wv.frame.size.height = base
-                    self.baseWebHeight = nil
-                }
-                wv.evaluateJavaScript("window.__shellKbUp = false; window.scrollTo(0,0); window.dispatchEvent(new Event('resize')); if(window.visualViewport){window.visualViewport.dispatchEvent(new Event('resize'));}", completionHandler: nil)
-            })
             progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
                 Task { @MainActor in
                     self?.model.progress = wv.estimatedProgress
