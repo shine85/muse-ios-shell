@@ -88,27 +88,18 @@ final class AuthClient {
     }
 
     /// Step 3 (only when the account has 2FA): submit the second-factor code.
-    /// Endpoint confirmed by probing: POST /api/auth/native/two-factor.
-    /// Bare code fields were rejected with "Enter your security code.";
-    /// the body likely also needs the selected method (method_id/type from
-    /// the confirm-otp response), so probe method+code combinations.
+    /// Body shape from a working open-source implementation (Code-Hex/MuseKnock):
+    /// {code, method_id, remember_device: false, security_key_related_origins: true}
     func verifyTwoFactor(code: String) async throws -> String {
         await syncCookiesFromWebView()
         var notes: [String] = []
         let path = "/api/auth/native/two-factor"
         let methodId = twoFactorMethodId ?? ""
-        let methodType = twoFactorMethodType ?? "TOTP"
         let bodies: [[String: Any]] = [
-            ["method_id": methodId, "code": code, "remember_device": true],
-            ["method_id": methodId, "security_code": code, "remember_device": true],
-            ["method_id": methodId, "otp_code": code, "remember_device": true],
-            ["method_type": methodType, "code": code, "remember_device": true],
-            ["method_type": methodType, "security_code": code, "remember_device": true],
-            ["two_factor_method_id": methodId, "code": code, "remember_device": true],
-            ["selected_method_id": methodId, "code": code, "remember_device": true],
-            ["method": methodType, "code": code, "remember_device": true],
-            ["method_id": methodId, "method_type": methodType, "code": code, "remember_device": true],
-            ["method_id": methodId, "verification_code": code, "remember_device": true],
+            ["code": code, "method_id": methodId, "remember_device": false,
+             "security_key_related_origins": true],
+            ["code": code, "method_id": methodId, "remember_device": true,
+             "security_key_related_origins": true],
         ]
         for body in bodies {
             let label = body.keys.sorted().joined(separator: ",")
@@ -123,12 +114,11 @@ final class AuthClient {
                 notes.append("[\(label)]: \(error.localizedDescription)")
                 if case .message(let text) = error,
                    !text.contains("Enter your security code") {
-                    // Different error: body shape accepted (e.g. wrong/expired code).
                     throw AuthError.message(notes.joined(separator: "\n"))
                 }
             }
         }
-        throw AuthError.message("组合全不对：\n" + notes.joined(separator: "\n"))
+        throw AuthError.message(notes.joined(separator: "\n"))
     }
 
     private func finishLogin(from json: [String: Any], notes: inout [String]) async throws -> String {
