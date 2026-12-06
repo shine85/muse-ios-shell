@@ -118,7 +118,31 @@ final class WebViewModel: ObservableObject {
               var ks = Object.keys(allEls[k]);
               for (var m = 0; m < ks.length; m++) if (ks[m].indexOf('__reactProps') === 0) { reactProps++; break; }
             }
-            post({
+            // Top-left menu button inspection + synthetic click test.
+            var btnInfo = null;
+            var btns = document.querySelectorAll('button');
+            var target = null;
+            for (var b = 0; b < btns.length; b++) {
+              var bt = (btns[b].textContent || '') + '|' + (btns[b].getAttribute('aria-label') || '');
+              if (bt.indexOf('聊天') >= 0 || bt.indexOf('菜单') >= 0 || bt.indexOf('menu') >= 0) { target = btns[b]; break; }
+            }
+            if (target) {
+              var r = target.getBoundingClientRect();
+              var cs = getComputedStyle(target);
+              var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+              var hit = document.elementFromPoint(cx, cy);
+              btnInfo = {
+                text: (target.textContent || '').slice(0, 30),
+                rect: [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)],
+                pointerEvents: cs.pointerEvents,
+                visibility: cs.visibility,
+                opacity: cs.opacity,
+                display: cs.display,
+                hitTag: hit ? hit.tagName + '.' + String(hit.className).slice(0, 40) : null,
+                hitIsTarget: hit === target || target.contains(hit)
+              };
+            }
+            var report = {
               errors: window.__shellErrors || [],
               ready: document.readyState,
               turbopack: typeof globalThis.TURBOPACK + '/' + (Array.isArray(globalThis.TURBOPACK) ? globalThis.TURBOPACK.length : '-'),
@@ -140,8 +164,26 @@ final class WebViewModel: ObservableObject {
                 abortAny: typeof AbortSignal.any,
                 structuredClone: typeof structuredClone
               },
-              failedJs: failed
-            });
+              failedJs: failed,
+              menuBtn: btnInfo
+            };
+            if (target) {
+              var beforeLen = document.body.innerHTML.length;
+              var beforeAside = document.querySelectorAll('aside').length;
+              try { target.click(); } catch (e) {}
+              setTimeout(function() {
+                report.clickTest = {
+                  htmlLenBefore: beforeLen,
+                  htmlLenAfter: document.body.innerHTML.length,
+                  asideBefore: beforeAside,
+                  asideAfter: document.querySelectorAll('aside').length,
+                  errorsAfter: window.__shellErrors || []
+                };
+                post(report);
+              }, 900);
+            } else {
+              post(report);
+            }
           } catch (e) {
             post({ error: String(e) });
           }
