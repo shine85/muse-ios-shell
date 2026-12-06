@@ -32,6 +32,37 @@ struct WebView: UIViewRepresentable {
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
+        // iOS autofill/paste can set an input's value without firing the events
+        // React-style forms listen to, leaving submit buttons disabled (grey).
+        // Watch for silent value changes and re-dispatch them properly.
+        let autofillSync = """
+        (function() {
+          function nativeSet(el, v) {
+            var proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+            var desc = Object.getOwnPropertyDescriptor(proto, 'value');
+            if (desc && desc.set) { desc.set.call(el, v); } else { el.value = v; }
+          }
+          function sync(el) {
+            if (!el || (el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA')) return;
+            var v = el.value;
+            if (el._museSynced === v) return;
+            el._museSynced = v;
+            nativeSet(el, v);
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          document.addEventListener('input', function(e) {
+            if (e.target) { e.target._museSynced = e.target.value; }
+          }, true);
+          document.addEventListener('animationstart', function(e) { sync(e.target); }, true);
+          setInterval(function() {
+            document.querySelectorAll('input,textarea').forEach(sync);
+          }, 500);
+        })();
+        """
+        let userScript = WKUserScript(source: autofillSync, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        config.userContentController.addUserScript(userScript)
+
         let webView = WKWebView(frame: .zero, configuration: config)
         // Present as Mobile Safari so web login flows don't treat the shell as an unsupported webview.
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
