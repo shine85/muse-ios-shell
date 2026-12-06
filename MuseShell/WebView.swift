@@ -594,7 +594,23 @@ struct WebView: UIViewRepresentable {
           }
           function fix() {
             try {
-              if (panelForced()) rescuePanel();
+              // If the app navigated (chat switch) or React detached
+              // our forced nodes, hand control back to the app.
+              if (panelForced()) {
+                var detached = false;
+                var list = window.__shellForced || [];
+                for (var d = 0; d < list.length; d++) {
+                  if (!document.contains(list[d].el)) { detached = true; break; }
+                }
+                if (detached) {
+                  window.__shellForced = [];
+                  window.__shellMoved = null;
+                  window.__shellWantOpen = false;
+                } else if (window.__shellWantOpen) {
+                  window.__shellHref = location.href;
+                  rescuePanel();
+                }
+              }
               var btn = findMenuBtn();
               if (btn) {
                 var cs = getComputedStyle(btn);
@@ -609,9 +625,12 @@ struct WebView: UIViewRepresentable {
                 tap.addEventListener('click', function() {
                   var b2 = findMenuBtn();
                   if (panelForced()) {
+                    window.__shellWantOpen = false;
                     unforcePanel();
                     if (b2) b2.click();
                   } else {
+                    window.__shellWantOpen = true;
+                    window.__shellHref = location.href;
                     if (b2) b2.click();
                     setTimeout(rescuePanel, 300);
                     setTimeout(rescuePanel, 900);
