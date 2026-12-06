@@ -808,10 +808,12 @@ struct WebView: UIViewRepresentable {
                   var fdoc = frames[fi].contentDocument;
                   if (fdoc && fdoc.body) {
                     var contentW = Math.max(fdoc.body.scrollWidth, fdoc.documentElement ? fdoc.documentElement.scrollWidth : 0);
-                    var desc = fdoc.body.querySelectorAll('*');
-                    for (var di = 0; di < desc.length && di < 400; di++) {
-                      var dr = desc[di].getBoundingClientRect();
-                      if (dr.right > contentW) contentW = Math.round(dr.right);
+                    if (!fdoc.body.style.zoom) {
+                      var desc = fdoc.body.querySelectorAll('*');
+                      for (var di = 0; di < desc.length; di++) {
+                        var dr = desc[di].getBoundingClientRect();
+                        if (dr.right > contentW) contentW = Math.round(dr.right);
+                      }
                     }
                     var contentH = Math.max(fdoc.body.scrollHeight, fdoc.documentElement ? fdoc.documentElement.scrollHeight : 0);
                     if (!frames[fi].dataset.shellLoadHook) {
