@@ -742,7 +742,20 @@ struct WebView: UIViewRepresentable {
               var iNode, iCount = 0;
               while ((iNode = iWalker.nextNode()) && iCount < 8) {
                 var iTv = (iNode.nodeValue || '').trim();
-                if (i18nMap[iTv]) { iNode.nodeValue = iNode.nodeValue.replace(iTv, i18nMap[iTv]); iCount++; }
+                if (i18nMap[iTv]) {
+                  if (!window.__shellPlusLogged) {
+                    window.__shellPlusLogged = true;
+                    var chainStr = [];
+                    var cp2 = iNode.parentElement, cn3 = 0;
+                    while (cp2 && cp2 !== document.body && cn3 < 5) {
+                      chainStr.push(cp2.tagName + '.' + String(cp2.className || '').slice(0, 50) + ' role=' + (cp2.getAttribute('role') || '') + ' slot=' + (cp2.getAttribute('data-slot') || ''));
+                      cp2 = cp2.parentElement; cn3++;
+                    }
+                    (window.__shellErrors = window.__shellErrors || []).push('shell: plusmenu chain: ' + chainStr.join(' <- '));
+                  }
+                  iNode.nodeValue = iNode.nodeValue.replace(iTv, i18nMap[iTv]);
+                  iCount++;
+                }
               }
               var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
               for (var di = 0; di < dialogs.length; di++) {
