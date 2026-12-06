@@ -718,14 +718,15 @@ struct WebView: UIViewRepresentable {
                 var covered = cr.bottom - (vv.offsetTop + vv.height);
                 document.documentElement.style.setProperty('--shell-kb', covered > 0 ? Math.round(covered) + 'px' : '0px');
               }
-              if (vv && btn) {
+              if (btn) {
                 var ha = btn.parentElement;
                 while (ha && ha !== document.body) {
                   var hr = ha.getBoundingClientRect();
                   var hcs = getComputedStyle(ha);
                   if ((hcs.position === 'absolute' || hcs.position === 'fixed') && hr.width >= window.innerWidth - 2) {
-                    if (vv.height < window.innerHeight - 100) {
-                      ha.style.transform = 'translateY(' + Math.round(vv.offsetTop) + 'px)';
+                    if (window.__shellKbUp) {
+                      var off = Math.max(window.scrollY || 0, vv ? vv.offsetTop : 0);
+                      ha.style.transform = 'translateY(' + Math.round(off) + 'px)';
                       ha.style.opacity = '1';
                       ha.style.visibility = 'visible';
                     } else {
@@ -1233,6 +1234,7 @@ struct WebView: UIViewRepresentable {
         private var loadingObservation: NSKeyValueObservation?
         private weak var observedWebView: WKWebView?
         private var keyboardObservers: [NSObjectProtocol] = []
+        private var baseWebHeight: CGFloat?
         weak var refreshControl: UIRefreshControl?
 
         init(model: WebViewModel) {
@@ -1245,9 +1247,12 @@ struct WebView: UIViewRepresentable {
             keyboardObservers.append(nc.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] note in
                 guard let self, let wv = self.observedWebView,
                       let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-                wv.scrollView.contentInset.bottom = frame.height
-                wv.scrollView.verticalScrollIndicatorInsets.bottom = frame.height
-                for delay in [0.35, 0.9, 1.6] {
+                if self.baseWebHeight == nil { self.baseWebHeight = wv.frame.height }
+                if let base = self.baseWebHeight {
+                    wv.frame.size.height = max(base - frame.height, 200)
+                }
+                wv.evaluateJavaScript("window.__shellKbUp = true;", completionHandler: nil)
+                for delay in [0.35, 0.9] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                         wv.evaluateJavaScript("if(document.activeElement){document.activeElement.scrollIntoView({block:'center'});}", completionHandler: nil)
                     }
@@ -1255,9 +1260,11 @@ struct WebView: UIViewRepresentable {
             })
             keyboardObservers.append(nc.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
                 guard let self, let wv = self.observedWebView else { return }
-                wv.scrollView.contentInset.bottom = 0
-                wv.scrollView.verticalScrollIndicatorInsets.bottom = 0
-                wv.evaluateJavaScript("window.dispatchEvent(new Event('resize')); if(window.visualViewport){window.visualViewport.dispatchEvent(new Event('resize'));}", completionHandler: nil)
+                if let base = self.baseWebHeight {
+                    wv.frame.size.height = base
+                    self.baseWebHeight = nil
+                }
+                wv.evaluateJavaScript("window.__shellKbUp = false; window.dispatchEvent(new Event('resize')); if(window.visualViewport){window.visualViewport.dispatchEvent(new Event('resize'));}", completionHandler: nil)
             })
             progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
                 Task { @MainActor in
