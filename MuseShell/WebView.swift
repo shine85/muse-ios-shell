@@ -30,9 +30,11 @@ struct WebView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.defaultWebpagePreferences.allowsContentJavaScript = true
-        config.applicationNameForUserAgent = "MuseShell/1.0"
+        config.preferences.javaScriptCanOpenWindowsAutomatically = true
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        // Present as Mobile Safari so web login flows don't treat the shell as an unsupported webview.
+        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
@@ -88,8 +90,9 @@ struct WebView: UIViewRepresentable {
             }
         }
 
-        // Keep muse.ai and its auth/connector flows inside the shell.
-        // Truly external http(s) links open in Safari so the shell never traps the user.
+        // Keep every http(s) navigation inside the shell: login flows hop across
+        // auth domains (Meta Accounts etc.), and kicking a tapped Continue link
+        // out to Safari breaks the flow mid-login. Only tel/mailto/sms leave the app.
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
@@ -99,18 +102,6 @@ struct WebView: UIViewRepresentable {
             }
 
             if target.scheme == "tel" || target.scheme == "mailto" || target.scheme == "sms" {
-                UIApplication.shared.open(target)
-                decisionHandler(.cancel)
-                return
-            }
-
-            if navigationAction.navigationType == .linkActivated,
-               let host = target.host?.lowercased(),
-               !host.hasSuffix("muse.ai"),
-               !host.hasSuffix("meta.ai"),
-               !host.hasSuffix("facebook.com"),
-               !host.hasSuffix("google.com"),
-               !host.hasSuffix("apple.com") {
                 UIApplication.shared.open(target)
                 decisionHandler(.cancel)
                 return
@@ -148,15 +139,61 @@ struct WebView: UIViewRepresentable {
             }
         }
 
-        // Support window.open / target=_blank inside the same web view.
+        private var popupWebView: WKWebView?
+        private var popupViewController: UIViewController?
+
+        // Support window.open / target=_blank with a real popup web view presented
+        // modally: OAuth-style login flows expect a popup window and postMessage
+        // back to the opener, which breaks if the popup is folded into the main view.
         func webView(_ webView: WKWebView,
                      createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction,
                      windowFeatures: WKWindowFeatures) -> WKWebView? {
-            if navigationAction.targetFrame == nil, let target = navigationAction.request.url {
-                webView.load(URLRequest(url: target))
+            guard navigationAction.targetFrame == nil else { return nil }
+
+            let popup = WKWebView(frame: .zero, configuration: configuration)
+            popup.customUserAgent = webView.customUserAgent
+            popup.navigationDelegate = self
+            popup.uiDelegate = self
+            popup.allowsBackForwardNavigationGestures = true
+
+            let host = UIViewController()
+            host.view.backgroundColor = .systemBackground
+            popup.translatesAutoresizingMaskIntoConstraints = false
+            host.view.addSubview(popup)
+            NSLayoutConstraint.activate([
+                popup.leadingAnchor.constraint(equalTo: host.view.leadingAnchor),
+                popup.trailingAnchor.constraint(equalTo: host.view.trailingAnchor),
+                popup.topAnchor.constraint(equalTo: host.view.safeAreaLayoutGuide.topAnchor),
+                popup.bottomAnchor.constraint(equalTo: host.view.bottomAnchor)
+            ])
+
+            let close = UIButton(type: .system)
+            close.setTitle("关闭", for: .normal)
+            close.addTarget(self, action: #selector(closePopup), for: .touchUpInside)
+            close.translatesAutoresizingMaskIntoConstraints = false
+            host.view.addSubview(close)
+            NSLayoutConstraint.activate([
+                close.trailingAnchor.constraint(equalTo: host.view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+                close.topAnchor.constraint(equalTo: host.view.safeAreaLayoutGuide.topAnchor, constant: 8)
+            ])
+
+            popupWebView = popup
+            popupViewController = host
+            topViewController()?.present(host, animated: true)
+            return popup
+        }
+
+        func webViewDidClose(_ webView: WKWebView) {
+            if webView == popupWebView {
+                closePopup()
             }
-            return nil
+        }
+
+        @objc private func closePopup() {
+            popupViewController?.dismiss(animated: true)
+            popupWebView = nil
+            popupViewController = nil
         }
 
         // JS alert/confirm/prompt so web flows never silently hang.
