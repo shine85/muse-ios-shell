@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @StateObject private var model = WebViewModel()
     @State private var showCookieImport = false
+    @State private var showLogin = false
     private let homeURL = URL(string: "https://muse.ai")!
 
     var body: some View {
@@ -14,8 +15,9 @@ struct ContentView: View {
                 Spacer()
                 HStack {
                     Spacer()
-                    Button {
-                        showCookieImport = true
+                    Menu {
+                        Button("原生登录") { showLogin = true }
+                        Button("导入登录 Cookie") { showCookieImport = true }
                     } label: {
                         Image(systemName: "gearshape.fill")
                             .font(.system(size: 18))
@@ -28,6 +30,9 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showCookieImport) {
                 CookieImportView(model: model)
+            }
+            .sheet(isPresented: $showLogin) {
+                LoginView(model: model)
             }
 
             if model.isLoading {
