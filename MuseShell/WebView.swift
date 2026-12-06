@@ -453,6 +453,31 @@ struct WebView: UIViewRepresentable {
         let userScript = WKUserScript(source: autofillSync, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
         config.userContentController.addUserScript(userScript)
 
+        // The top-left menu button renders with pointer-events:none on
+        // iOS 16.2 WebKit (its handler works via synthetic click, real
+        // touches fall through to the content below). Force it back on.
+        let menuPointerFix = """
+        (function() {
+          function fix() {
+            try {
+              var btns = document.querySelectorAll('button');
+              for (var b = 0; b < btns.length; b++) {
+                var bt = (btns[b].textContent || '') + '|' + (btns[b].getAttribute('aria-label') || '');
+                if (bt.indexOf('聊天') >= 0 || bt.indexOf('菜单') >= 0 || bt.indexOf('menu') >= 0) {
+                  if (getComputedStyle(btns[b]).pointerEvents === 'none') {
+                    btns[b].style.pointerEvents = 'auto';
+                  }
+                }
+              }
+            } catch (e) {}
+          }
+          fix();
+          setInterval(fix, 800);
+        })();
+        """
+        let menuFixScript = WKUserScript(source: menuPointerFix, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        config.userContentController.addUserScript(menuFixScript)
+
         // Capture page JS errors so a blank/dead UI on old WebKit can be diagnosed.
         let errorHook = """
         (function() {
