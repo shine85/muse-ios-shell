@@ -98,10 +98,36 @@ final class WebViewModel: ObservableObject {
               .filter(function(r) { return r.name.indexOf('.js') >= 0 && r.transferSize === 0 && r.decodedBodySize === 0; })
               .map(function(r) { return r.name.split('/').pop(); }).slice(0, 10);
             var rootEl = document.querySelector('main') || document.body;
+            var reactRoot = null;
+            function findReact(el, depth) {
+              if (!el || depth > 4 || reactRoot) return;
+              var keys = Object.keys(el);
+              for (var i = 0; i < keys.length; i++) {
+                if (keys[i].indexOf('__reactContainer') === 0 || keys[i].indexOf('__reactFiber') === 0) {
+                  reactRoot = el.tagName + ':' + keys[i].slice(0, 18);
+                  return;
+                }
+              }
+              var ch = el.children;
+              for (var j = 0; j < ch.length; j++) findReact(ch[j], depth + 1);
+            }
+            findReact(document.body, 0);
+            var allEls = document.querySelectorAll('*');
+            var reactProps = 0;
+            for (var k = 0; k < allEls.length && k < 3000; k++) {
+              var ks = Object.keys(allEls[k]);
+              for (var m = 0; m < ks.length; m++) if (ks[m].indexOf('__reactProps') === 0) { reactProps++; break; }
+            }
             post({
               ready: document.readyState,
               turbopack: typeof globalThis.TURBOPACK + '/' + (Array.isArray(globalThis.TURBOPACK) ? globalThis.TURBOPACK.length : '-'),
+              turbopackKeys: globalThis.TURBOPACK ? Object.keys(globalThis.TURBOPACK).slice(0, 10) : null,
+              nextF: Array.isArray(self.__next_f) ? self.__next_f.length : typeof self.__next_f,
+              reactRoot: reactRoot,
+              reactPropsEls: reactProps,
+              shellLog: (window.__shellLog || []).slice(-40),
               scripts: scripts.length,
+              scriptsNoSrc: scripts.filter(function(s) { return !s.getAttribute('src'); }).length,
               blobScripts: scripts.filter(function(s) { return s.src.indexOf('blob:') === 0; }).length,
               rootHTMLLen: rootEl ? rootEl.innerHTML.length : -1,
               reactKeysBody: Object.keys(document.body).filter(function(k) { return k.indexOf('__react') === 0; }).length,
@@ -312,6 +338,13 @@ struct WebView: UIViewRepresentable {
         // rewritten code from a blob URL (allowed by the page CSP).
         let staticBlockShim = """
         (function() {
+          window.__shellLog = window.__shellLog || [];
+          function slog(kind, url) {
+            try {
+              window.__shellLog.push(kind + ' ' + String(url).split('/').pop());
+              if (window.__shellLog.length > 300) window.__shellLog.shift();
+            } catch (e) {}
+          }
           function isSpace(ch) { return ch === ' ' || ch === '\\t' || ch === '\\n' || ch === '\\r' || ch === '\\f' || ch === '\\v'; }
           function isIdentChar(ch) {
             var c = ch.charCodeAt(0);
@@ -442,8 +475,10 @@ struct WebView: UIViewRepresentable {
             return typeof u === 'string' && u.indexOf('/_next/static/') >= 0 && u.indexOf('.js') >= 0;
           }
           function loadTransformed(url, origEl) {
+            slog('intercept', url);
             fetch(url, { credentials: 'include' }).then(function(r) { return r.text(); }).then(function(t) {
               var needsTransform = t.indexOf('static{') >= 0 || t.indexOf('static {') >= 0;
+              slog(needsTransform ? 'fetch-transform' : 'fetch-native', url);
               var s = document.createElement('script');
               s.__shellHandled = true;
               if (!needsTransform) {
@@ -463,8 +498,8 @@ struct WebView: UIViewRepresentable {
                   s.getAttribute = function(n) { return n === 'src' ? url : origGA(n); };
                 } catch (e) {}
               }
-              s.onload = function() { if (origEl) { try { origEl.dispatchEvent(new Event('load')); } catch (e) {} } };
-              s.onerror = function() { if (origEl) { try { origEl.dispatchEvent(new Event('error')); } catch (e) {} } };
+              s.onload = function() { slog('loaded', url); if (origEl) { try { origEl.dispatchEvent(new Event('load')); } catch (e) {} } };
+              s.onerror = function() { slog('load-error', url); if (origEl) { try { origEl.dispatchEvent(new Event('error')); } catch (e) {} } };
               (document.head || document.documentElement).appendChild(s);
             }).catch(function() {
               if (origEl) { try { origEl.dispatchEvent(new Event('error')); } catch (e) {} }
