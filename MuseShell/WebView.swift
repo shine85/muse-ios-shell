@@ -659,6 +659,7 @@ struct WebView: UIViewRepresentable {
                   var acs = getComputedStyle(anc);
                   if (acs.position === 'absolute' || acs.position === 'fixed') {
                     anc.style.zIndex = '2147483645';
+                    break;
                   }
                   anc = anc.parentElement;
                 }
