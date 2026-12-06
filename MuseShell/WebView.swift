@@ -15,6 +15,47 @@ final class WebViewModel: ObservableObject {
         webView?.reload()
     }
 
+    /// Debug helper: scan the site's own JS bundles (same-origin, in-page)
+    /// for native-auth endpoint paths and two_factor snippets, so the exact
+    /// second-factor endpoint can be identified without a desktop capture.
+    func extractAuthEndpoints() async -> String {
+        guard let webView else { return "网页还没加载" }
+        let js = """
+        const urls = new Set();
+        document.querySelectorAll('script[src]').forEach(s => urls.add(s.src));
+        try {
+          const html = await (await fetch('https://muse.ai/', { credentials: 'include' })).text();
+          const re = /src="([^"]+\\.js[^"]*)"/g;
+          let m;
+          while ((m = re.exec(html))) { urls.add(new URL(m[1], location.href).href); }
+        } catch (e) {}
+        const found = new Set();
+        const snippets = [];
+        for (const u of urls) {
+          try {
+            const t = await (await fetch(u)).text();
+            const re2 = /\\/api\\/auth\\/native\\/[a-z0-9-]+/g;
+            let mm;
+            while ((mm = re2.exec(t))) { found.add(mm[0]); }
+            let idx = t.indexOf('two_factor');
+            let c = 0;
+            while (idx >= 0 && c < 3) {
+              snippets.push(t.slice(Math.max(0, idx - 80), idx + 140));
+              idx = t.indexOf('two_factor', idx + 1);
+              c++;
+            }
+          } catch (e) {}
+        }
+        return 'SCRIPTS:' + urls.size + '\\n' + [...found].sort().join('\\n') + '\\n---\\n' + snippets.join('\\n---\\n');
+        """
+        do {
+            let result = try await webView.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page)
+            return (result as? String) ?? "无结果"
+        } catch {
+            return "提取失败：\(error.localizedDescription)"
+        }
+    }
+
     /// Import cookies exported from a desktop browser session (same account, logged in there).
     /// Accepts either a JSON array from cookie-export tools
     /// ([{"name":...,"value":...,"domain":...,"path":...}]) or a raw
