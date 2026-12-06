@@ -153,6 +153,63 @@ final class WebViewModel: ObservableObject {
         }
     }
 
+    /// Debug helper: for chunks named in captured errors, fetch them and
+    /// report named-capture-group contexts (duplicate names / v flag are
+    /// unsupported on iOS 16.2 and fail the whole chunk parse).
+    func regexScan() {
+        guard let webView else { debugText = "网页还没加载"; return }
+        debugText = "查正则中…"
+        let js = """
+        (async function() {
+          function post(obj) {
+            try { window.webkit.messageHandlers.shellDebug.postMessage(JSON.stringify(obj, null, 1)); } catch (e) {}
+          }
+          try {
+            const errs = window.__shellErrors || [];
+            const files = new Set();
+            errs.forEach(function(e) {
+              const s = String(e);
+              const i = s.indexOf('chunks/');
+              if (i >= 0) {
+                const rest = s.slice(i + 7);
+                const j = rest.indexOf('.js');
+                if (j > 0) files.add(rest.slice(0, j + 3));
+              }
+            });
+            if (files.size === 0) { post({ note: '错误里没有 chunk 文件名', errors: errs }); return; }
+            const out = [];
+            for (const f of files) {
+              const url = location.origin + '/_next/static/immutable/chunks/' + f;
+              const t = await (await fetch(url)).text();
+              const names = {};
+              const hits = [];
+              let idx = 0;
+              while (true) {
+                idx = t.indexOf('(?<', idx);
+                if (idx < 0) break;
+                let k = idx + 3, name = '';
+                while (k < t.length && t[k] !== '>' && t[k] !== '=' && t[k] !== '!' && name.length < 40) { name += t[k]; k++; }
+                if (t[k] === '>') {
+                  names[name] = (names[name] || 0) + 1;
+                  if (hits.length < 8) hits.push(t.slice(Math.max(0, idx - 100), idx + 160));
+                }
+                idx += 3;
+              }
+              out.push({ file: f, size: t.length, groupNames: names, hits: hits });
+            }
+            post(out);
+          } catch (e) {
+            post({ error: String(e) });
+          }
+        })();
+        """
+        webView.evaluateJavaScript(js) { [weak self] _, error in
+            if let error {
+                Task { @MainActor in self?.debugText = "启动查正则失败：\(error.localizedDescription)" }
+            }
+        }
+    }
+
     /// Debug helper: scan the site's own JS bundles (same-origin, in-page)
     /// for native-auth endpoint paths and two_factor snippets, so the exact
     /// second-factor endpoint can be identified without a desktop capture.
