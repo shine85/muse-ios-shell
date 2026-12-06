@@ -266,11 +266,22 @@ final class WebViewModel: ObservableObject {
               var t = (btns[i].textContent || '') + '|' + (btns[i].getAttribute('aria-label') || '');
               if (t.indexOf('聊天') >= 0 || t.indexOf('菜单') >= 0) { btn = btns[i]; break; }
             }
+            var popEls = document.querySelectorAll('[popover]');
+            var openEls = document.querySelectorAll('[data-state="open"], [role="dialog"], [data-radix-popper-content-wrapper]');
+            var bodyKids = document.body ? Array.prototype.slice.call(document.body.children, -6) : [];
+            var meta = document.querySelector('meta[name="viewport"]');
             return {
               label: label,
               href: location.href,
               innerW: window.innerWidth, innerH: window.innerHeight,
               dpr: window.devicePixelRatio,
+              viewportMeta: meta ? meta.getAttribute('content') : null,
+              hasShowPopover: 'showPopover' in HTMLElement.prototype,
+              hasShowModal: 'showModal' in HTMLDialogElement.prototype,
+              popoverAttrCount: popEls.length,
+              popoverEls: Array.prototype.slice.call(popEls, 0, 4).map(describe),
+              openEls: Array.prototype.slice.call(openEls, 0, 6).map(describe),
+              bodyTail: bodyKids.map(describe),
               btn: btn ? describe(btn) : null,
               navCount: navs.length,
               navChains: Array.prototype.slice.call(navs, 0, 3).map(chain),
