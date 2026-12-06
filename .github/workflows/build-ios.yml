@@ -66,9 +66,12 @@ jobs:
           path: build/MuseShell-unsigned.ipa
           if-no-files-found: error
 
-      - name: Publish IPA to Releases
+      - name: Publish IPA to Releases (keep latest 3)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest build/MuseShell-unsigned.ipa --title "MuseShell latest" --notes "Auto build #${{ github.run_number }} from ${{ github.sha }}"
+          TAG="build-${{ github.run_number }}"
+          gh release create "$TAG" build/MuseShell-unsigned.ipa --title "MuseShell build ${{ github.run_number }}" --notes "Auto build from ${{ github.sha }}"
+          gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[3:] | .[].tagName' | while read -r old; do
+            [ -n "$old" ] && gh release delete "$old" --yes --cleanup-tag || true
+          done
