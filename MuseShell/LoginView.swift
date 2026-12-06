@@ -7,6 +7,7 @@ struct LoginView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var identifier = ""
+    @State private var password = ""
     @State private var code = ""
     @State private var twoFactorCode = ""
     @State private var codeSent = false
@@ -69,10 +70,19 @@ struct LoginView: View {
                 .disabled(busy)
 
                 if !codeSent {
+                    SecureField("密码（密码登录用）", text: $password)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(busy)
+
+                    Button("密码登录") {
+                        Task { await loginWithPassword() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(busy || identifier.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
+
                     Button("发送验证码") {
                         Task { await sendCode() }
                     }
-                    .buttonStyle(.borderedProminent)
                     .disabled(busy || identifier.trimmingCharacters(in: .whitespaces).isEmpty)
                 } else if needsTwoFactor {
                     Button("验证双重验证") {
@@ -155,6 +165,36 @@ struct LoginView: View {
             }
         } catch {
             statusText = "登录失败：\(error.localizedDescription)"
+        }
+        busy = false
+    }
+
+    private func loginWithPassword() async {
+        busy = true
+        statusText = nil
+        do {
+            let outcome = try await AuthClient.shared.loginWithPassword(
+                identifier: identifier.trimmingCharacters(in: .whitespaces),
+                password: password
+            )
+            switch outcome {
+            case .loggedIn(let diagnostic):
+                await AuthClient.shared.syncCookiesToWebView()
+                model.reload()
+                if diagnostic.contains("/api/session HTTP 200") {
+                    statusText = "登录成功"
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
+                } else {
+                    statusText = "接口走完但会话未生效，诊断：\n\(diagnostic)"
+                }
+            case .twoFactorRequired(let methods, let diagnostic):
+                needsTwoFactor = true
+                codeSent = true
+                twoFactorInfo = methods
+                statusText = "账号开了双重验证，请输入双重验证代码。\n\(diagnostic)"
+            }
+        } catch {
+            statusText = "密码登录失败：\(error.localizedDescription)"
         }
         busy = false
     }
