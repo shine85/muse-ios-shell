@@ -1,4 +1,4 @@
-name: Cleanup artifacts
+name: Cleanup artifacts and runs
 
 on:
   workflow_dispatch:
@@ -10,11 +10,17 @@ jobs:
   cleanup:
     runs-on: ubuntu-latest
     steps:
-      - name: Delete all artifacts
+      - name: Delete all artifacts and workflow runs
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api "repos/${{ github.repository }}/actions/artifacts?per_page=100" --paginate --jq '.artifacts[].id' | while read -r id; do
             echo "Deleting artifact $id"
-            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id"
+            gh api -X DELETE "repos/${{ github.repository }}/actions/artifacts/$id" || true
+          done
+          gh api "repos/${{ github.repository }}/actions/runs?per_page=100" --paginate --jq '.workflow_runs[].id' | while read -r id; do
+            if [ "$id" != "${{ github.run_id }}" ]; then
+              echo "Deleting run $id"
+              gh api -X DELETE "repos/${{ github.repository }}/actions/runs/$id" || true
+            fi
           done
