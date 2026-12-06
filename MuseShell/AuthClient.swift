@@ -81,60 +81,35 @@ final class AuthClient {
     }
 
     /// Step 3 (only when the account has 2FA): submit the second-factor code.
-    /// The exact endpoint name is undocumented; probe the plausible names in
-    /// this API family's naming style. A `notFound` problem means the action
-    /// does not exist; any other response means we found it.
+    /// Endpoint confirmed by probing: POST /api/auth/native/two-factor.
+    /// It rejected `code` / `two_factor_code` / `otp_code` with
+    /// "Enter your security code.", so probe the remaining field names.
     func verifyTwoFactor(code: String) async throws -> String {
         await syncCookiesFromWebView()
         var notes: [String] = []
-        let candidates = [
-            "verify-two-factor",
-            "two-factor-confirm",
-            "confirm-2fa",
-            "verify-2fa",
-            "two-factor-verify",
-            "confirm-totp",
-            "verify-totp",
-            "two-factor",
-            "submit-two-factor",
-            "complete-two-factor",
-            "two-factor-complete",
-            "confirm-two-factor-code",
-            "verify-two-factor-code",
-            "checkpoint-two-factor",
-        ]
-        for name in candidates {
-            let path = "/api/auth/native/\(name)"
+        let path = "/api/auth/native/two-factor"
+        let fields = ["security_code", "verification_code", "totp_code", "auth_code",
+                      "mfa_code", "second_factor_code", "factor_code", "token", "pin"]
+        for field in fields {
             do {
                 let json = try await postJSON(path: path,
-                                              body: ["code": code, "remember_device": true],
+                                              body: [field: code, "remember_device": true],
                                               includeCSRF: true)
-                notes.append("\(name) 命中，字段: \(json.keys.sorted().joined(separator: ","))")
+                notes.append("two-factor 字段 \(field) 命中，响应字段: \(json.keys.sorted().joined(separator: ","))")
                 if let state = json["registration_state"] as? String {
                     notes.append("registration_state=\(state)")
                 }
                 return try await finishLogin(from: json, notes: &notes)
             } catch let error as AuthError {
-                if case .message(let text) = error, text.contains("notFound") {
-                    notes.append("\(name): notFound")
-                    continue
+                notes.append("\(field): \(error.localizedDescription)")
+                if case .message(let text) = error,
+                   !text.contains("Enter your security code") {
+                    // Different error: field was accepted (e.g. wrong/expired code).
+                    throw AuthError.message(notes.joined(separator: "\n"))
                 }
-                // Endpoint exists but rejected this body shape; try alternate fields once.
-                notes.append("\(name): \(error.localizedDescription)")
-                for body in [["two_factor_code": code, "remember_device": true] as [String: Any],
-                             ["otp_code": code, "remember_device": true] as [String: Any]] {
-                    do {
-                        let json = try await postJSON(path: path, body: body, includeCSRF: true)
-                        notes.append("\(name) 换字段命中，字段: \(json.keys.sorted().joined(separator: ","))")
-                        return try await finishLogin(from: json, notes: &notes)
-                    } catch {
-                        notes.append("\(name) \(body.keys.sorted().joined(separator: ",")): \(error.localizedDescription)")
-                    }
-                }
-                throw AuthError.message(notes.joined(separator: "\n"))
             }
         }
-        throw AuthError.message("候选接口名全不存在：\n" + notes.joined(separator: "\n"))
+        throw AuthError.message("字段名全不对：\n" + notes.joined(separator: "\n"))
     }
 
     private func finishLogin(from json: [String: Any], notes: inout [String]) async throws -> String {
