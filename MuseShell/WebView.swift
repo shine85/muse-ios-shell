@@ -474,9 +474,16 @@ struct WebView: UIViewRepresentable {
           function isChunk(u) {
             return typeof u === 'string' && u.indexOf('/_next/static/') >= 0 && u.indexOf('.js') >= 0;
           }
-          function loadTransformed(url, origEl, useOrigEl) {
+          function loadTransformed(origSrc, origEl, useOrigEl) {
+            // Turbopack keys its chunk resolvers by the exact src string it
+            // set (relative URL) and resolves them from
+            // currentScript.getAttribute('src') at registration time. The
+            // original string must be preserved verbatim; only the fetch
+            // uses the resolved absolute URL.
+            var url = origSrc;
+            var fetchUrl = new URL(origSrc, location.href).href;
             slog('intercept', url);
-            fetch(url, { credentials: 'include' }).then(function(r) { return r.text(); }).then(function(t) {
+            fetch(fetchUrl, { credentials: 'include' }).then(function(r) { return r.text(); }).then(function(t) {
               var needsTransform = t.indexOf('static{') >= 0 || t.indexOf('static {') >= 0;
               slog(needsTransform ? 'fetch-transform' : 'fetch-native', url);
               // When Turbopack created the element (setter/setAttribute
@@ -486,20 +493,20 @@ struct WebView: UIViewRepresentable {
               var s = (useOrigEl && origEl) ? origEl : document.createElement('script');
               s.__shellHandled = true;
               if (!needsTransform) {
-                // No static blocks: load natively with the real URL so
-                // Turbopack bookkeeping (document.currentScript) stays intact.
-                try { desc.set.call(s, url); } catch (e) { s.src = url; }
+                // No static blocks: load natively with the original src
+                // string so Turbopack bookkeeping stays intact.
+                try { desc.set.call(s, origSrc); } catch (e) { s.src = origSrc; }
               } else {
                 var code = t;
                 try { code = transform(t); } catch (e) {}
                 var blob = new Blob([code], { type: 'text/javascript' });
                 try { desc.set.call(s, URL.createObjectURL(blob)); } catch (e) { s.src = URL.createObjectURL(blob); }
                 // Turbopack identifies chunks via currentScript's src; make
-                // the blob script report the original chunk URL.
+                // the blob script report the original chunk src string.
                 try {
-                  Object.defineProperty(s, 'src', { configurable: true, get: function() { return url; } });
+                  Object.defineProperty(s, 'src', { configurable: true, get: function() { return origSrc; } });
                   var origGA = s.getAttribute.bind(s);
-                  s.getAttribute = function(n) { return n === 'src' ? url : origGA(n); };
+                  s.getAttribute = function(n) { return n === 'src' ? origSrc : origGA(n); };
                 } catch (e) {}
               }
               if (s !== origEl) {
@@ -525,7 +532,7 @@ struct WebView: UIViewRepresentable {
               set: function(v) {
                 if (isChunk(v) && !this.__shellHandled) {
                   this.__shellHandled = true;
-                  loadTransformed(new URL(v, location.href).href, this, true);
+                  loadTransformed(v, this, true);
                   return;
                 }
                 desc.set.call(this, v);
@@ -537,7 +544,7 @@ struct WebView: UIViewRepresentable {
             Element.prototype.setAttribute = function(name, value) {
               if (this.tagName === 'SCRIPT' && name === 'src' && isChunk(value) && !this.__shellHandled) {
                 this.__shellHandled = true;
-                loadTransformed(new URL(value, location.href).href, this, true);
+                loadTransformed(value, this, true);
                 return;
               }
               return origSetAttr.call(this, name, value);
@@ -549,9 +556,9 @@ struct WebView: UIViewRepresentable {
                 m.addedNodes.forEach(function(node) {
                   if (node.tagName === 'SCRIPT' && node.src && isChunk(node.src) && !node.__shellHandled) {
                     node.__shellHandled = true;
-                    var url = node.src;
+                    var origSrc = node.getAttribute('src') || node.src;
                     node.remove();
-                    loadTransformed(url, null, false);
+                    loadTransformed(origSrc, null, false);
                   }
                 });
               });
