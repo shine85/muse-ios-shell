@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct ContentView: View {
     @StateObject private var model = WebViewModel()
@@ -133,11 +134,14 @@ struct DebugView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var errorsText = "读取中…"
     @State private var showScan = false
+    @State private var copied = false
+
+    private var currentText: String { showScan ? model.debugText : errorsText }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                Text(showScan ? model.debugText : errorsText)
+                Text(currentText)
                     .font(.system(.footnote, design: .monospaced))
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
@@ -151,8 +155,16 @@ struct DebugView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button("刷新") { showScan = false; Task { errorsText = await model.pageErrors() } }
                 }
-                ToolbarItem(placement: .bottomBar) {
+                ToolbarItemGroup(placement: .bottomBar) {
                     Button("扫描脚本语法") { showScan = true; model.scanChunks() }
+                    Spacer()
+                    Button(copied ? "已复制" : "复制") {
+                        UIPasteboard.general.string = currentText
+                        copied = true
+                    }
+                    ShareLink(item: currentText) {
+                        Text("导出")
+                    }
                 }
             }
             .task { errorsText = await model.pageErrors() }
