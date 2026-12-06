@@ -16,6 +16,8 @@ final class AuthClient {
     private var waterfallId = UUID().uuidString.lowercased()
     private var twoFactorMethodId: String?
     private var twoFactorMethodType: String?
+    private var passwordKeyId: Int?
+    private var passwordPublicKey: String?
 
     private let baseURL = URL(string: "https://muse.ai")!
     private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
@@ -67,8 +69,32 @@ final class AuthClient {
     func verifyCode(identifier: String, code: String) async throws -> VerifyOutcome {
         await syncCookiesFromWebView()
         let json = try await confirmOTP(code: code)
+        return try await handleAuthResponse(json, step: "confirm-otp")
+    }
+
+    /// Password login: restart (for the password encryption key) -> send-otp
+    /// (establishes the flow) -> confirm-password with #PWD_BROWSER ciphertext.
+    func loginWithPassword(identifier: String, password: String) async throws -> VerifyOutcome {
+        await syncCookiesFromWebView()
+        try await get(baseURL.appendingPathComponent("/"))
+        try await restart()
+        _ = try await sendOTP(identifier: identifier)
+        guard let keyId = passwordKeyId, let publicKey = passwordPublicKey else {
+            throw AuthError.message("服务器没给密码加密密钥")
+        }
+        let encrypted = try PwdBrowser.encrypt(password: password, keyId: keyId, publicKey: publicKey)
+        let json = try await postJSON(path: "/api/auth/native/confirm-password",
+                                      body: ["password": encrypted,
+                                             "remember_device": false,
+                                             "supports_muse_link_transparency": true,
+                                             "security_key_related_origins": true],
+                                      includeCSRF: true)
+        return try await handleAuthResponse(json, step: "confirm-password")
+    }
+
+    private func handleAuthResponse(_ json: [String: Any], step: String) async throws -> VerifyOutcome {
         var notes: [String] = []
-        notes.append("confirm-otp 字段: \(json.keys.sorted().joined(separator: ","))")
+        notes.append("\(step) 字段: \(json.keys.sorted().joined(separator: ","))")
         if let state = json["registration_state"] as? String {
             notes.append("registration_state=\(state)")
         }
@@ -180,6 +206,10 @@ final class AuthClient {
             throw AuthError.message("restart 未返回 csrf_token")
         }
         csrfToken = token
+        if let encryption = json["password_encryption"] as? [String: Any] {
+            passwordKeyId = encryption["key_id"] as? Int
+            passwordPublicKey = encryption["public_key"] as? String
+        }
     }
 
     private func sendOTP(identifier: String) async throws -> SendOTPResult {
