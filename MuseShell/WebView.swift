@@ -474,12 +474,16 @@ struct WebView: UIViewRepresentable {
           function isChunk(u) {
             return typeof u === 'string' && u.indexOf('/_next/static/') >= 0 && u.indexOf('.js') >= 0;
           }
-          function loadTransformed(url, origEl) {
+          function loadTransformed(url, origEl, useOrigEl) {
             slog('intercept', url);
             fetch(url, { credentials: 'include' }).then(function(r) { return r.text(); }).then(function(t) {
               var needsTransform = t.indexOf('static{') >= 0 || t.indexOf('static {') >= 0;
               slog(needsTransform ? 'fetch-transform' : 'fetch-native', url);
-              var s = document.createElement('script');
+              // When Turbopack created the element (setter/setAttribute
+              // paths), execute on THAT element so its load bookkeeping
+              // (element identity, currentScript, onload) stays intact.
+              // Parser-inserted scripts (observer path) get a fresh element.
+              var s = (useOrigEl && origEl) ? origEl : document.createElement('script');
               s.__shellHandled = true;
               if (!needsTransform) {
                 // No static blocks: load natively with the real URL so
@@ -489,7 +493,7 @@ struct WebView: UIViewRepresentable {
                 var code = t;
                 try { code = transform(t); } catch (e) {}
                 var blob = new Blob([code], { type: 'text/javascript' });
-                s.src = URL.createObjectURL(blob);
+                try { desc.set.call(s, URL.createObjectURL(blob)); } catch (e) { s.src = URL.createObjectURL(blob); }
                 // Turbopack identifies chunks via currentScript's src; make
                 // the blob script report the original chunk URL.
                 try {
@@ -498,9 +502,15 @@ struct WebView: UIViewRepresentable {
                   s.getAttribute = function(n) { return n === 'src' ? url : origGA(n); };
                 } catch (e) {}
               }
-              s.onload = function() { slog('loaded', url); if (origEl) { try { origEl.dispatchEvent(new Event('load')); } catch (e) {} } };
-              s.onerror = function() { slog('load-error', url); if (origEl) { try { origEl.dispatchEvent(new Event('error')); } catch (e) {} } };
-              (document.head || document.documentElement).appendChild(s);
+              if (s !== origEl) {
+                s.onload = function() { slog('loaded', url); if (origEl) { try { origEl.dispatchEvent(new Event('load')); } catch (e) {} } };
+                s.onerror = function() { slog('load-error', url); if (origEl) { try { origEl.dispatchEvent(new Event('error')); } catch (e) {} } };
+                (document.head || document.documentElement).appendChild(s);
+              } else {
+                slog('exec-on-orig', url);
+                s.addEventListener('load', function() { slog('loaded', url); });
+                s.addEventListener('error', function() { slog('load-error', url); });
+              }
             }).catch(function() {
               if (origEl) { try { origEl.dispatchEvent(new Event('error')); } catch (e) {} }
             });
@@ -515,7 +525,7 @@ struct WebView: UIViewRepresentable {
               set: function(v) {
                 if (isChunk(v) && !this.__shellHandled) {
                   this.__shellHandled = true;
-                  loadTransformed(new URL(v, location.href).href, this);
+                  loadTransformed(new URL(v, location.href).href, this, true);
                   return;
                 }
                 desc.set.call(this, v);
@@ -527,7 +537,7 @@ struct WebView: UIViewRepresentable {
             Element.prototype.setAttribute = function(name, value) {
               if (this.tagName === 'SCRIPT' && name === 'src' && isChunk(value) && !this.__shellHandled) {
                 this.__shellHandled = true;
-                loadTransformed(new URL(value, location.href).href, this);
+                loadTransformed(new URL(value, location.href).href, this, true);
                 return;
               }
               return origSetAttr.call(this, name, value);
@@ -541,7 +551,7 @@ struct WebView: UIViewRepresentable {
                     node.__shellHandled = true;
                     var url = node.src;
                     node.remove();
-                    loadTransformed(url, null);
+                    loadTransformed(url, null, false);
                   }
                 });
               });
