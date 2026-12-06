@@ -55,17 +55,32 @@ final class AuthClient {
     }
 
     /// Step 2: submit the code; on success exchange the Meta session and
-    /// sync cookies into the web view.
-    func verifyCode(identifier: String, code: String) async throws {
+    /// sync cookies into the web view. Returns a diagnostic summary
+    /// (response keys and cookie names only, never values).
+    func verifyCode(identifier: String, code: String) async throws -> String {
         await syncCookiesFromWebView()
         let json = try await confirmOTP(code: code)
+        var notes: [String] = []
+        notes.append("confirm-otp 字段: \(json.keys.sorted().joined(separator: ","))")
+        if let state = json["registration_state"] as? String {
+            notes.append("registration_state=\(state)")
+        }
         if let session = json["auth_meta_session"] as? [String: Any],
            let token = session["frl_access_token"] as? String {
-            try await bootstrap(frlAccessToken: token)
+            let status = try await bootstrap(frlAccessToken: token)
+            notes.append("bootstrap HTTP \(status)")
+        } else if let redirect = json["redirect_to"] as? String {
+            let (_, http) = try await get(baseURL.appendingPathComponent(redirect))
+            notes.append("redirect_to \(redirect) HTTP \(http.statusCode)")
         } else if (json["registration_state"] as? String) == "completion_required" {
             throw AuthError.message("服务器返回注册补全流程，这个账号可能还没完成 Muse 注册")
         }
         await syncCookiesToWebView()
+        let names = (cookieStorage.cookies ?? []).map { $0.name }.sorted()
+        notes.append("Cookie: \(names.joined(separator: ","))")
+        let (_, sessionHTTP) = try await get(baseURL.appendingPathComponent("/api/session"))
+        notes.append("/api/session HTTP \(sessionHTTP.statusCode)")
+        return notes.joined(separator: "\n")
     }
 
     /// Copy every cookie from the URLSession storage into the web view store.
@@ -131,7 +146,7 @@ final class AuthClient {
         }
     }
 
-    private func bootstrap(frlAccessToken: String) async throws {
+    private func bootstrap(frlAccessToken: String) async throws -> Int {
         let url = URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -139,7 +154,8 @@ final class AuthClient {
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         let encoded = frlAccessToken.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? frlAccessToken
         request.httpBody = "frl_access_token=\(encoded)".data(using: .utf8)
-        _ = try await session.data(for: request) // redirects followed; cookies stored
+        let (_, response) = try await session.data(for: request) // redirects followed; cookies stored
+        return (response as? HTTPURLResponse)?.statusCode ?? -1
     }
 
     // MARK: - HTTP helpers
