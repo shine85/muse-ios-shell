@@ -611,7 +611,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}iframe,img,video,pre,table,canvas,embed,object{max-width:100% !important;}pre,code{white-space:pre-wrap !important;word-break:break-word !important;}[class*="editor"] [class*="line"],[class*="code"] [class*="line"],[class*="Editor"] [class*="line"]{white-space:pre-wrap !important;word-break:break-all !important;}table{display:block !important;overflow-x:auto !important;}[class*="docx-container"]{max-width:100vw !important;overflow-x:hidden !important;}[class*="docx-container"] iframe{width:100vw !important;max-width:100vw !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}iframe,img,video,pre,table,canvas,embed,object{max-width:100% !important;}pre,code{white-space:pre-wrap !important;word-break:break-word !important;}[class*="editor"] [class*="line"],[class*="code"] [class*="line"],[class*="Editor"] [class*="line"]{white-space:pre-wrap !important;word-break:break-all !important;}table{display:block !important;overflow-x:auto !important;}[class*="docx-container"]{max-width:100vw !important;overflow-x:hidden !important;}[class*="editor"],[class*="Editor"],[class*="file-view"],[class*="FileView"]{max-width:100vw !important;}[class*="docx-container"] iframe{width:100vw !important;max-width:100vw !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -759,7 +759,7 @@ struct WebView: UIViewRepresentable {
                   (window.__shellErrors = window.__shellErrors || []).push('shell: iframe xorigin fit fcw=' + fcw + ' layoutW=' + fLayoutW + ' scale=' + fScale.toFixed(3));
                 }
               }
-              var viewers = document.querySelectorAll('[class*="viewer"], [class*="preview"], [class*="artifact"], [data-testid*="artifact"], [data-testid*="preview"]');
+              var viewers = document.querySelectorAll('[class*="viewer"], [class*="preview"], [class*="artifact"], [data-testid*="artifact"], [data-testid*="preview"], [class*="editor"], [class*="Editor"], [class*="file-view"], [class*="FileView"], [class*="sheet"], [class*="spreadsheet"]');
               for (var vi = 0; vi < viewers.length; vi++) {
                 var vw = viewers[vi];
                 if (vw.style.zoom) continue;
