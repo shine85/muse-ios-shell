@@ -21,32 +21,36 @@ final class WebViewModel: ObservableObject {
     func extractAuthEndpoints() async -> String {
         guard let webView else { return "网页还没加载" }
         let js = """
-        const urls = new Set();
-        document.querySelectorAll('script[src]').forEach(s => urls.add(s.src));
         try {
-          const html = await (await fetch('https://muse.ai/', { credentials: 'include' })).text();
-          const re = /src="([^"]+\\.js[^"]*)"/g;
-          let m;
-          while ((m = re.exec(html))) { urls.add(new URL(m[1], location.href).href); }
-        } catch (e) {}
-        const found = new Set();
-        const snippets = [];
-        for (const u of urls) {
+          const urls = new Set();
+          document.querySelectorAll('script[src]').forEach(s => urls.add(s.src));
           try {
-            const t = await (await fetch(u)).text();
-            const re2 = /\\/api\\/auth\\/native\\/[a-z0-9-]+/g;
-            let mm;
-            while ((mm = re2.exec(t))) { found.add(mm[0]); }
-            let idx = t.indexOf('two_factor');
-            let c = 0;
-            while (idx >= 0 && c < 3) {
-              snippets.push(t.slice(Math.max(0, idx - 80), idx + 140));
-              idx = t.indexOf('two_factor', idx + 1);
-              c++;
-            }
+            const html = await (await fetch('https://muse.ai/', { credentials: 'include' })).text();
+            const re = /src="([^"]+\\.js[^"]*)"/g;
+            let m;
+            while ((m = re.exec(html))) { urls.add(new URL(m[1], location.href).href); }
           } catch (e) {}
+          const found = new Set();
+          const snippets = [];
+          for (const u of urls) {
+            try {
+              const t = await (await fetch(u)).text();
+              const re2 = /\\/api\\/auth\\/native\\/[a-z0-9-]+/g;
+              let mm;
+              while ((mm = re2.exec(t))) { found.add(mm[0]); }
+              let idx = t.indexOf('two_factor');
+              let c = 0;
+              while (idx >= 0 && c < 3) {
+                snippets.push(t.slice(Math.max(0, idx - 80), idx + 140));
+                idx = t.indexOf('two_factor', idx + 1);
+                c++;
+              }
+            } catch (e) {}
+          }
+          return JSON.stringify({ page: location.href, scripts: urls.size, endpoints: [...found].sort(), snippets: snippets });
+        } catch (e) {
+          return JSON.stringify({ error: String(e) });
         }
-        return 'SCRIPTS:' + urls.size + '\\n' + [...found].sort().join('\\n') + '\\n---\\n' + snippets.join('\\n---\\n');
         """
         do {
             let result = try await webView.callAsyncJavaScript(js, arguments: [:], in: nil, in: .page)
