@@ -14,6 +14,8 @@ final class AuthClient {
     private let cookieStorage = HTTPCookieStorage.shared
     private var csrfToken: String?
     private var waterfallId = UUID().uuidString.lowercased()
+    private var twoFactorMethodId: String?
+    private var twoFactorMethodType: String?
 
     private let baseURL = URL(string: "https://muse.ai")!
     private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
@@ -71,6 +73,11 @@ final class AuthClient {
             notes.append("registration_state=\(state)")
         }
         if (json["registration_state"] as? String) == "two_factor_required" {
+            if let list = json["two_factor_methods"] as? [[String: Any]] {
+                let totp = list.first { ($0["method_type"] as? String) == "TOTP" } ?? list.first
+                twoFactorMethodId = totp?["method_id"] as? String
+                twoFactorMethodType = totp?["method_type"] as? String
+            }
             let methods = Self.describe(json["two_factor_methods"])
             notes.append("two_factor_methods=\(methods)")
             notes.append("two_factor_required=\(Self.describe(json["two_factor_required"]))")
@@ -82,34 +89,46 @@ final class AuthClient {
 
     /// Step 3 (only when the account has 2FA): submit the second-factor code.
     /// Endpoint confirmed by probing: POST /api/auth/native/two-factor.
-    /// It rejected `code` / `two_factor_code` / `otp_code` with
-    /// "Enter your security code.", so probe the remaining field names.
+    /// Bare code fields were rejected with "Enter your security code.";
+    /// the body likely also needs the selected method (method_id/type from
+    /// the confirm-otp response), so probe method+code combinations.
     func verifyTwoFactor(code: String) async throws -> String {
         await syncCookiesFromWebView()
         var notes: [String] = []
         let path = "/api/auth/native/two-factor"
-        let fields = ["security_code", "verification_code", "totp_code", "auth_code",
-                      "mfa_code", "second_factor_code", "factor_code", "token", "pin"]
-        for field in fields {
+        let methodId = twoFactorMethodId ?? ""
+        let methodType = twoFactorMethodType ?? "TOTP"
+        let bodies: [[String: Any]] = [
+            ["method_id": methodId, "code": code, "remember_device": true],
+            ["method_id": methodId, "security_code": code, "remember_device": true],
+            ["method_id": methodId, "otp_code": code, "remember_device": true],
+            ["method_type": methodType, "code": code, "remember_device": true],
+            ["method_type": methodType, "security_code": code, "remember_device": true],
+            ["two_factor_method_id": methodId, "code": code, "remember_device": true],
+            ["selected_method_id": methodId, "code": code, "remember_device": true],
+            ["method": methodType, "code": code, "remember_device": true],
+            ["method_id": methodId, "method_type": methodType, "code": code, "remember_device": true],
+            ["method_id": methodId, "verification_code": code, "remember_device": true],
+        ]
+        for body in bodies {
+            let label = body.keys.sorted().joined(separator: ",")
             do {
-                let json = try await postJSON(path: path,
-                                              body: [field: code, "remember_device": true],
-                                              includeCSRF: true)
-                notes.append("two-factor 字段 \(field) 命中，响应字段: \(json.keys.sorted().joined(separator: ","))")
+                let json = try await postJSON(path: path, body: body, includeCSRF: true)
+                notes.append("two-factor [\(label)] 命中，响应字段: \(json.keys.sorted().joined(separator: ","))")
                 if let state = json["registration_state"] as? String {
                     notes.append("registration_state=\(state)")
                 }
                 return try await finishLogin(from: json, notes: &notes)
             } catch let error as AuthError {
-                notes.append("\(field): \(error.localizedDescription)")
+                notes.append("[\(label)]: \(error.localizedDescription)")
                 if case .message(let text) = error,
                    !text.contains("Enter your security code") {
-                    // Different error: field was accepted (e.g. wrong/expired code).
+                    // Different error: body shape accepted (e.g. wrong/expired code).
                     throw AuthError.message(notes.joined(separator: "\n"))
                 }
             }
         }
-        throw AuthError.message("字段名全不对：\n" + notes.joined(separator: "\n"))
+        throw AuthError.message("组合全不对：\n" + notes.joined(separator: "\n"))
     }
 
     private func finishLogin(from json: [String: Any], notes: inout [String]) async throws -> String {
