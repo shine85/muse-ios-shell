@@ -16,7 +16,6 @@ struct ContentView: View {
     var body: some View {
         ZStack(alignment: .top) {
             WebView(url: homeURL, model: model)
-                .ignoresSafeArea(edges: .bottom)
 
             GeometryReader { geo in
                 Image(systemName: "gearshape.fill")
@@ -82,6 +81,7 @@ struct ContentView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .background(Color(.systemBackground))
     }
 }
 
