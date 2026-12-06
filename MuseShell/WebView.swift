@@ -763,6 +763,18 @@ struct WebView: UIViewRepresentable {
                   iCount++;
                 }
               }
+              var frames = document.querySelectorAll('iframe');
+              for (var fi = 0; fi < frames.length; fi++) {
+                try {
+                  var fdoc = frames[fi].contentDocument;
+                  if (!fdoc || !fdoc.body) continue;
+                  var fw = frames[fi].clientWidth;
+                  var fsw = Math.max(fdoc.body.scrollWidth, fdoc.documentElement ? fdoc.documentElement.scrollWidth : 0);
+                  if (fw > 0 && fsw > fw + 4 && !fdoc.body.style.zoom) {
+                    fdoc.body.style.zoom = (fw / fsw).toFixed(3);
+                  }
+                } catch (e) {}
+              }
               var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
               for (var di = 0; di < dialogs.length; di++) {
                 var dlg = dialogs[di];
