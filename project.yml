@@ -29,7 +29,7 @@ targets:
         script: |
           set -e
           ICON_DIR="$SRCROOT/MuseShell/Assets.xcassets/AppIcon.appiconset"
-          xcrun swift "$SRCROOT/Scripts/make_icon.swift" "$ICON_DIR/icon-1024.png"
+          env -u SDKROOT xcrun --sdk macosx swift "$SRCROOT/Scripts/make_icon.swift" "$ICON_DIR/icon-1024.png"
           sips -z 40 40 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-iphone-20@2x.png" >/dev/null
           sips -z 60 60 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-iphone-20@3x.png" >/dev/null
           sips -z 58 58 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-iphone-29@2x.png" >/dev/null
