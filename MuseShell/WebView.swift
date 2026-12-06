@@ -15,6 +15,20 @@ final class WebViewModel: ObservableObject {
         webView?.reload()
     }
 
+    /// Debug helper: read JS errors captured by the injected error hook.
+    func pageErrors() async -> String {
+        guard let webView else { return "网页还没加载" }
+        return await withCheckedContinuation { continuation in
+            webView.evaluateJavaScript("JSON.stringify({href: location.href, errors: window.__shellErrors || [], ready: document.readyState})") { result, error in
+                if let text = result as? String {
+                    continuation.resume(returning: text)
+                } else {
+                    continuation.resume(returning: "读取失败：\(error?.localizedDescription ?? "无结果")")
+                }
+            }
+        }
+    }
+
     /// Debug helper: scan the site's own JS bundles (same-origin, in-page)
     /// for native-auth endpoint paths and two_factor snippets, so the exact
     /// second-factor endpoint can be identified without a desktop capture.
@@ -165,6 +179,32 @@ struct WebView: UIViewRepresentable {
         """
         let userScript = WKUserScript(source: autofillSync, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
         config.userContentController.addUserScript(userScript)
+
+        // Capture page JS errors so a blank/dead UI on old WebKit can be diagnosed.
+        let errorHook = """
+        (function() {
+          window.__shellErrors = [];
+          function push(kind, msg) {
+            try {
+              window.__shellErrors.push(kind + ': ' + String(msg).slice(0, 300));
+              if (window.__shellErrors.length > 30) window.__shellErrors.shift();
+            } catch (e) {}
+          }
+          window.addEventListener('error', function(e) {
+            push('error', (e.message || '') + ' @ ' + (e.filename || '') + ':' + (e.lineno || ''));
+          }, true);
+          window.addEventListener('unhandledrejection', function(e) {
+            push('rejection', e.reason && e.reason.message ? e.reason.message : e.reason);
+          });
+          var origError = console.error;
+          console.error = function() {
+            push('console', Array.prototype.map.call(arguments, String).join(' '));
+            return origError.apply(console, arguments);
+          };
+        })();
+        """
+        let errorScript = WKUserScript(source: errorHook, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        config.userContentController.addUserScript(errorScript)
 
         let webView = WKWebView(frame: .zero, configuration: config)
         // Present as Mobile Safari so web login flows don't treat the shell as an unsupported webview.
