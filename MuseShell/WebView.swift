@@ -784,8 +784,15 @@ struct WebView: UIViewRepresentable {
               }
               for (var fi = 0; fi < frames.length; fi++) {
                 var fcw = frames[fi].clientWidth;
-                if (fcw > 0 && fcw < 800 && !frames[fi].style.zoom) {
-                  frames[fi].style.zoom = (fcw / 800).toFixed(3);
+                if (fcw > 0 && fcw < 800 && !frames[fi].dataset.shellScaled) {
+                  frames[fi].dataset.shellScaled = '1';
+                  var fScale = fcw / 800;
+                  var fch = frames[fi].clientHeight;
+                  frames[fi].style.width = '800px';
+                  if (fch > 0) frames[fi].style.height = Math.round(fch / fScale) + 'px';
+                  frames[fi].style.transform = 'scale(' + fScale.toFixed(3) + ')';
+                  frames[fi].style.transformOrigin = 'top left';
+                  (window.__shellErrors = window.__shellErrors || []).push('shell: iframe scaled fcw=' + fcw + ' scale=' + fScale.toFixed(3));
                 }
                 try {
                   var fdoc = frames[fi].contentDocument;
