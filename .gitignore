@@ -12,3 +12,6 @@ DerivedData/
 # SwiftPM / CocoaPods (unused, kept for safety)
 .build/
 Pods/
+
+# Task-local temporary files and Playwright output
+tmp/

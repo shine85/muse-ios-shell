@@ -571,6 +571,142 @@ struct WebView: UIViewRepresentable {
         let menuPointerFix = """
         (function() {
           (window.__shellErrors = window.__shellErrors || []).push('shell: menufix v35 loaded');
+          var previewObserver = null;
+          var previewRoots = [];
+          var previewDebounce = 0;
+          function schedulePreviewFit() {
+            if (previewDebounce) return;
+            previewDebounce = requestAnimationFrame(function() { previewDebounce = 0; fitPreview(); });
+          }
+          function previewStyle(id, css) {
+            var style = document.getElementById(id);
+            if (!style) { style = document.createElement('style'); style.id = id; document.documentElement.appendChild(style); }
+            if (style.textContent !== css) style.textContent = css;
+          }
+          function isVisiblePreview(el) {
+            var r = el.getBoundingClientRect();
+            var cs = getComputedStyle(el);
+            return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
+          }
+          function rememberEmbedRatio(el) {
+            var width = Number(el.getAttribute('width'));
+            var height = Number(el.getAttribute('height'));
+            if (!(width > 0 && height > 0)) {
+              var cs = getComputedStyle(el);
+              var declared = cs.aspectRatio;
+              var match = declared && declared.match(/^([\d.]+)\s*\/\s*([\d.]+)$/);
+              if (match && Number(match[1]) > 0 && Number(match[2]) > 0) {
+                width = Number(match[1]); height = Number(match[2]);
+              } else {
+                var rect = el.getBoundingClientRect();
+                if (rect.width > 0 && rect.height > 0) { width = rect.width; height = rect.height; }
+              }
+            }
+            if (width > 0 && height > 0) el.__shellPreviewAspectRatio = width + ' / ' + height;
+            return el.__shellPreviewAspectRatio || '';
+          }
+          function hasPreviewSemantics(el) {
+            if (!el || el.nodeType !== 1) return false;
+            var classes = Array.prototype.filter.call(el.classList || [], function(name) { return name.indexOf('shell-') !== 0; }).join(' ');
+            var labels = classes + ' ' + (el.getAttribute('data-testid') || '') + ' ' + (el.getAttribute('data-slot') || '');
+            if (/(preview|viewer|artifact|file-view)/i.test(labels)) return true;
+            if (el.getAttribute('role') !== 'dialog' && !/(dialog|sheet|drawer)-content/i.test(el.getAttribute('data-slot') || '')) return false;
+            var content = el.querySelector('iframe,embed,object,video,canvas,svg,table,pre,[class*="editor"],[class*="viewer"],[class*="spreadsheet"],[data-file-type],[data-mime-type]');
+            if (content) return true;
+            var images = el.querySelectorAll('img');
+            for (var i = 0; i < images.length; i++) {
+              var rect = images[i].getBoundingClientRect();
+              if (rect.width > 300 || rect.height > 300) return true;
+            }
+            return false;
+          }
+          function getPreviewRoots() {
+            var roots = Array.prototype.slice.call(document.querySelectorAll(
+              '[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"], [class*="preview"], [class*="Preview"], [data-testid*="preview"], [data-testid*="file-view"], [class*="file-view"], [class*="FileView"], [class*="viewer"], [class*="Viewer"], [class*="artifact"], [class*="Artifact"]'
+            )).filter(function(el) { return hasPreviewSemantics(el) && isVisiblePreview(el); });
+            var embeds = Array.prototype.slice.call(document.querySelectorAll('iframe,embed,object'));
+            for (var i = 0; i < embeds.length; i++) {
+              if (!isVisiblePreview(embeds[i])) continue;
+              var root = embeds[i].parentElement;
+              while (root && root !== document.body && !hasPreviewSemantics(root)) root = root.parentElement;
+              if (root && root !== document.body && roots.indexOf(root) < 0) roots.push(root);
+            }
+            return roots.filter(function(root, index, all) {
+              return !all.some(function(other, otherIndex) { return otherIndex !== index && other.contains(root); });
+            });
+          }
+          function fitPreview() {
+            var previousRoots = previewRoots;
+            previewRoots = getPreviewRoots();
+            var allEmbeds = document.querySelectorAll('iframe,embed,object');
+            for (var ratioIndex = 0; ratioIndex < allEmbeds.length; ratioIndex++) rememberEmbedRatio(allEmbeds[ratioIndex]);
+            for (var oldIndex = 0; oldIndex < previousRoots.length; oldIndex++) {
+              if (previewRoots.indexOf(previousRoots[oldIndex]) < 0) {
+                previousRoots[oldIndex].classList.remove('shell-responsive-preview');
+                if (previewObserver) previewObserver.unobserve(previousRoots[oldIndex]);
+              }
+            }
+            previewStyle('shellPreviewCss', '.shell-responsive-preview{max-width:100%; min-width:0}.shell-responsive-preview>*{max-width:100% !important; min-width:0 !important}.shell-responsive-preview img,.shell-responsive-preview video,.shell-responsive-preview canvas,.shell-responsive-preview svg,.shell-responsive-preview embed,.shell-responsive-preview object,.shell-responsive-preview iframe{max-width:100%; height:auto}.shell-responsive-preview iframe,.shell-responsive-preview embed,.shell-responsive-preview object{max-height:80vh; width:auto}.shell-responsive-preview pre,.shell-responsive-preview code{max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere}.shell-responsive-preview table{max-width:100%; width:max-content; display:block; overflow-x:auto}.shell-responsive-preview [class*="editor"] [class*="line"],.shell-responsive-preview [class*="Editor"] [class*="line"]{white-space:pre-wrap; overflow-wrap:anywhere}.shell-preview-media{box-sizing:border-box;max-width:100%;height:auto}');
+            for (var i = 0; i < previewRoots.length; i++) {
+              var root = previewRoots[i];
+              root.classList.add('shell-responsive-preview');
+              if (previewObserver) previewObserver.observe(root);
+              var frames = root.querySelectorAll('iframe');
+              for (var j = 0; j < frames.length; j++) {
+                if (!frames[j].__shellPreviewLoadHook) {
+                  frames[j].__shellPreviewLoadHook = true;
+                  frames[j].addEventListener('load', schedulePreviewFit);
+                }
+                var frameRatio = rememberEmbedRatio(frames[j]);
+                if (frameRatio) frames[j].style.aspectRatio = frameRatio;
+                try {
+                  var doc = frames[j].contentDocument;
+                  if (!doc || (doc.contentType && doc.contentType.toLowerCase().indexOf('pdf') >= 0)) continue;
+                  var childStyle = doc.getElementById('shellChildPreviewCss');
+                  if (!childStyle) { childStyle = doc.createElement('style'); childStyle.id = 'shellChildPreviewCss'; doc.documentElement.appendChild(childStyle); }
+                  childStyle.textContent = 'html,body{max-width:100%; overflow-x:auto}img,video,canvas,svg,embed,object,iframe{max-width:100%}pre,code{max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere}table{max-width:100%; display:block; overflow-x:auto}';
+                } catch (e) {}
+              }
+            }
+            var embeds = document.querySelectorAll('iframe,embed,object');
+            for (var embedIndex = 0; embedIndex < embeds.length; embedIndex++) {
+              if (previewRoots.some(function(root) { return root.contains(embeds[embedIndex]); })) embeds[embedIndex].classList.remove('shell-preview-media');
+              else if (rememberEmbedRatio(embeds[embedIndex])) {
+                embeds[embedIndex].style.aspectRatio = embeds[embedIndex].__shellPreviewAspectRatio;
+                embeds[embedIndex].classList.add('shell-preview-media');
+              } else embeds[embedIndex].classList.remove('shell-preview-media');
+            }
+          }
+          previewObserver = window.ResizeObserver ? new ResizeObserver(schedulePreviewFit) : null;
+          window.addEventListener('resize', schedulePreviewFit, { passive: true });
+          if (window.visualViewport && window.visualViewport.addEventListener) window.visualViewport.addEventListener('resize', schedulePreviewFit, { passive: true });
+          var previewMutations = null;
+          var previewSelector = '[class*="preview"], [class*="Preview"], [data-testid*="preview"], [data-testid*="file-view"], [class*="file-view"], [class*="FileView"], [class*="viewer"], [class*="Viewer"], [class*="artifact"], [class*="Artifact"], iframe,embed,object';
+          function mayContainPreview(node) {
+            if (!node || node.nodeType !== 1) return false;
+            return node.matches(previewSelector) || !!node.querySelector(previewSelector);
+          }
+          previewMutations = new MutationObserver(function(records) {
+            for (var i = 0; i < records.length; i++) {
+              var record = records[i];
+              var ancestor = record.target.nodeType === 1 ? record.target : record.target.parentElement;
+              while (ancestor && ancestor !== document.body) {
+                if (hasPreviewSemantics(ancestor)) { schedulePreviewFit(); return; }
+                ancestor = ancestor.parentElement;
+              }
+              if (record.type === 'attributes' && mayContainPreview(record.target)) { schedulePreviewFit(); return; }
+              for (var j = 0; j < record.addedNodes.length; j++) {
+                var added = record.addedNodes[j];
+                if (added.nodeType === 1 && /^(IMG|VIDEO|CANVAS|SVG|TABLE|PRE|IFRAME|EMBED|OBJECT)$/.test(added.tagName) && hasPreviewSemantics(record.target)) { schedulePreviewFit(); return; }
+                if (mayContainPreview(added)) { schedulePreviewFit(); return; }
+              }
+              for (var k = 0; k < record.removedNodes.length; k++) {
+                if (mayContainPreview(record.removedNodes[k])) { schedulePreviewFit(); return; }
+              }
+            }
+          });
+          previewMutations.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-testid'] });
+          schedulePreviewFit();
           function findMenuBtn() {
             var exact = document.querySelector('button[data-testid="hatch-chat-switcher-trigger"]');
             if (exact) return exact;
@@ -602,16 +738,12 @@ struct WebView: UIViewRepresentable {
           function fix() {
             try {
               if (window.top !== window) {
-                var bsw = Math.max(document.body ? document.body.scrollWidth : 0, document.documentElement ? document.documentElement.scrollWidth : 0);
-                if (document.body && bsw > window.innerWidth + 4 && !document.body.style.zoom) {
-                  document.body.style.zoom = (window.innerWidth / bsw).toFixed(3);
-                }
                 return;
               }
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}iframe,img,video,pre,table,canvas,embed,object{max-width:100% !important;}pre,code{white-space:pre-wrap !important;word-break:break-word !important;}[class*="editor"] [class*="line"],[class*="code"] [class*="line"],[class*="Editor"] [class*="line"]{white-space:pre-wrap !important;word-break:break-all !important;}table{display:block !important;overflow-x:auto !important;}[class*="docx-container"]{max-width:100vw !important;overflow-x:hidden !important;}[class*="editor"],[class*="Editor"],[class*="file-view"],[class*="FileView"]{max-width:100vw !important;}[class*="docx-container"] iframe{width:100vw !important;max-width:100vw !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -630,21 +762,37 @@ struct WebView: UIViewRepresentable {
                   anc = anc.parentElement;
                 }
               }
+              var menuExpanded = btn && btn.getAttribute('aria-expanded') === 'true';
               var tap = document.getElementById('shellMenuTap');
-              if (!tap) {
+              if (btn && !menuExpanded && !tap) {
                 tap = document.createElement('div');
                 tap.id = 'shellMenuTap';
-                tap.style.cssText = 'position:fixed;left:0;top:0;width:110px;height:60px;z-index:2147483647;background:transparent;';
+                tap.style.cssText = 'position:fixed;z-index:2147483647;background:transparent;';
                 tap.addEventListener('click', function() {
                   var now = Date.now();
                   if (window.__shellLastTap && now - window.__shellLastTap < 600) return;
                   window.__shellLastTap = now;
                   var b2 = findMenuBtn();
-                  if (b2) tapBtn(b2);
+                  if (b2 && b2.getAttribute('aria-expanded') !== 'true') {
+                    tapBtn(b2);
+                    tap.style.display = 'none';
+                    window.__shellLastTap = 0;
+                  }
                 });
                 document.documentElement.appendChild(tap);
               }
-              tap.style.display = dockOpen() ? 'none' : 'block';
+              if (tap) {
+                if (!btn || menuExpanded || dockOpen()) {
+                  tap.style.display = 'none';
+                } else {
+                  var menuRect = btn.getBoundingClientRect();
+                  tap.style.display = 'block';
+                  tap.style.left = Math.round(menuRect.left) + 'px';
+                  tap.style.top = Math.round(menuRect.top) + 'px';
+                  tap.style.width = Math.ceil(menuRect.width) + 'px';
+                  tap.style.height = Math.ceil(menuRect.height) + 'px';
+                }
+              }
               var i18nMap = {
                 'Add from library': '从相册添加',
                 'Take a photo': '拍照',
@@ -672,138 +820,6 @@ struct WebView: UIViewRepresentable {
                   }
                   iNode.nodeValue = iNode.nodeValue.replace(iTv, i18nMap[iTv]);
                   iCount++;
-                }
-              }
-              var frames = document.querySelectorAll('iframe');
-              if (frames.length && !window.__shellFrameLogged) {
-                window.__shellFrameLogged = true;
-                var fInfo = [];
-                for (var fj = 0; fj < frames.length; fj++) {
-                  var fsrc = frames[fj].getAttribute('src') || '';
-                  var facc = 'no';
-                  try { facc = frames[fj].contentDocument ? 'yes' : 'null'; } catch (e) { facc = 'xorigin'; }
-                  fInfo.push('src=' + fsrc.slice(0, 60) + ' access=' + facc + ' w=' + frames[fj].clientWidth);
-                }
-                (window.__shellErrors = window.__shellErrors || []).push('shell: iframes: ' + fInfo.join(' | '));
-                setTimeout(function() {
-                  var fr2 = document.querySelectorAll('iframe');
-                  var info2 = [];
-                  for (var fk = 0; fk < fr2.length; fk++) {
-                    var rr = fr2[fk].getBoundingClientRect();
-                    var cs2 = getComputedStyle(fr2[fk]);
-                    info2.push('sandbox=' + fr2[fk].getAttribute('sandbox') + ' rect=[' + Math.round(rr.x) + ',' + Math.round(rr.y) + ',' + Math.round(rr.width) + ',' + Math.round(rr.height) + '] client=' + fr2[fk].clientWidth + 'x' + fr2[fk].clientHeight + ' scaled=' + (fr2[fk].dataset.shellScaled || 'no') + ' transform=' + cs2.transform + ' parent=' + (fr2[fk].parentElement ? fr2[fk].parentElement.tagName + '.' + String(fr2[fk].parentElement.className || '').slice(0, 40) : 'none'));
-                  }
-                  (window.__shellErrors = window.__shellErrors || []).push('shell: iframes+2s: ' + info2.join(' | '));
-                }, 2000);
-              }
-              for (var fi = 0; fi < frames.length; fi++) {
-                var fcw = frames[fi].clientWidth;
-                var visibleW = window.innerWidth;
-                var fPar = frames[fi].parentElement;
-                if (fPar && fPar.clientWidth > 0) visibleW = Math.min(visibleW, fPar.clientWidth);
-                var fHandled = false;
-                var fWhy = 'nodoc';
-                if (fcw > visibleW + 4) {
-                  var tScale = visibleW / fcw;
-                  var tH = frames[fi].clientHeight;
-                  var tWant = 'scale(' + tScale.toFixed(3) + ')';
-                  if (frames[fi].style.transform !== tWant) {
-                    frames[fi].style.transform = tWant;
-                    frames[fi].style.transformOrigin = 'top left';
-                    if (tH > 0) frames[fi].style.marginBottom = (-Math.round(tH * (1 - tScale))) + 'px';
-                  }
-                  fWhy = 'transform scale=' + tScale.toFixed(3);
-                  fHandled = true;
-                }
-                try {
-                  var fdoc = frames[fi].contentDocument;
-                  if (fdoc && fdoc.contentType && fdoc.contentType.indexOf('pdf') >= 0) {
-                    if (fdoc.body && fdoc.body.style.zoom) fdoc.body.style.zoom = '';
-                    fWhy = 'pdf-skip';
-                    fHandled = true;
-                  }
-                  if (!fHandled && fdoc && fdoc.body) {
-                    var contentW = Math.max(fdoc.body.scrollWidth, fdoc.documentElement ? fdoc.documentElement.scrollWidth : 0);
-                    if (!fdoc.body.style.zoom) {
-                      var desc = fdoc.body.querySelectorAll('*');
-                      for (var di = 0; di < desc.length; di++) {
-                        var dr = desc[di].getBoundingClientRect();
-                        if (dr.right > contentW) contentW = Math.round(dr.right);
-                      }
-                    }
-                    var contentH = Math.max(fdoc.body.scrollHeight, fdoc.documentElement ? fdoc.documentElement.scrollHeight : 0);
-                    if (!frames[fi].dataset.shellLoadHook) {
-                      frames[fi].dataset.shellLoadHook = '1';
-                      frames[fi].addEventListener('load', function() { setTimeout(fix, 50); });
-                    }
-                    fWhy = 'contentW=' + contentW + ' contentH=' + contentH + ' bodyZoom=' + (fdoc.body.style.zoom || 'none');
-                    if (contentW > visibleW + 4 && !fdoc.body.style.zoom) {
-                      var fz = visibleW / contentW;
-                      fdoc.body.style.zoom = fz.toFixed(3);
-                      frames[fi].style.width = visibleW + 'px';
-                      if (contentH > frames[fi].clientHeight * 1.5) frames[fi].style.height = Math.round(contentH * fz) + 'px';
-                      fWhy += ' -> zoomed+resized';
-                    }
-                    fHandled = true;
-                  }
-                } catch (e) { fWhy = 'xorigin'; }
-                var fKey = fcw + '/' + visibleW + '/' + fWhy;
-                if (frames[fi].dataset.shellKey !== fKey) {
-                  frames[fi].dataset.shellKey = fKey;
-                  (window.__shellErrors = window.__shellErrors || []).push('shell: frame[' + fi + '] fcw=' + fcw + ' visibleW=' + visibleW + ' ' + fWhy);
-                }
-                if (!fHandled && fcw >= 100 && !frames[fi].dataset.shellScaled) {
-                  frames[fi].dataset.shellScaled = '1';
-                  var fLayoutW = 1024;
-                  var fScale = fcw / fLayoutW;
-                  var fch = frames[fi].clientHeight;
-                  frames[fi].style.width = fLayoutW + 'px';
-                  if (fch > 0) frames[fi].style.height = Math.round(fch / fScale) + 'px';
-                  frames[fi].style.transform = 'scale(' + fScale.toFixed(3) + ')';
-                  frames[fi].style.transformOrigin = 'top left';
-                  (window.__shellErrors = window.__shellErrors || []).push('shell: iframe xorigin fit fcw=' + fcw + ' layoutW=' + fLayoutW + ' scale=' + fScale.toFixed(3));
-                }
-              }
-              var editors = document.querySelectorAll('[class*="hatch-editor"], [class*="code-editor"], [class*="CodeEditor"]');
-              for (var ei = 0; ei < editors.length; ei++) {
-                var ed = editors[ei];
-                if (ed.style.zoom) continue;
-                var edW = ed.offsetWidth;
-                if (edW > window.innerWidth + 4) {
-                  ed.style.zoom = (window.innerWidth / edW).toFixed(3);
-                }
-              }
-              var viewers = document.querySelectorAll('[class*="viewer"], [class*="preview"], [class*="artifact"], [data-testid*="artifact"], [data-testid*="preview"], [class*="file-view"], [class*="FileView"], [class*="sheet"], [class*="spreadsheet"]');
-              for (var vi = 0; vi < viewers.length; vi++) {
-                var vw = viewers[vi];
-                if (vw.style.zoom) continue;
-                var vr = vw.getBoundingClientRect();
-                if (vr.width < window.innerWidth * 0.8 || vr.height < 300) continue;
-                var vMax = Math.max(vw.scrollWidth, vw.offsetWidth);
-                var vDesc = vw.querySelectorAll('*');
-                for (var vj = 0; vj < vDesc.length && vj < 300; vj++) {
-                  var vrr = vDesc[vj].getBoundingClientRect();
-                  if (vrr.right > vMax) vMax = vrr.right;
-                }
-                if (vMax > window.innerWidth + 4) {
-                  vw.style.zoom = (window.innerWidth / vMax).toFixed(3);
-                }
-              }
-              var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
-              for (var di = 0; di < dialogs.length; di++) {
-                var dlg = dialogs[di];
-                if (dlg.style.zoom) continue;
-                var dw = Math.max(dlg.offsetWidth, dlg.scrollWidth);
-                var fc = dlg.firstElementChild;
-                if (fc) dw = Math.max(dw, fc.scrollWidth, fc.offsetWidth);
-                var maxRight = dw;
-                var desc = dlg.querySelectorAll('*');
-                for (var dj = 0; dj < desc.length && dj < 300; dj++) {
-                  var r = desc[dj].getBoundingClientRect();
-                  if (r.right > maxRight) maxRight = r.right;
-                }
-                if (maxRight > window.innerWidth + 4) {
-                  dlg.style.zoom = (window.innerWidth / maxRight).toFixed(3);
                 }
               }
               var dOpen = dockOpen();
@@ -843,7 +859,7 @@ struct WebView: UIViewRepresentable {
             } catch (e) {}
           }
           window.addEventListener('scroll', pinHeader, { passive: true });
-          if (window.visualViewport) window.visualViewport.addEventListener('scroll', pinHeader);
+          if (window.visualViewport && window.visualViewport.addEventListener) window.visualViewport.addEventListener('scroll', pinHeader);
           document.addEventListener('click', function(e) {
             try {
               var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
@@ -1290,9 +1306,9 @@ struct WebView: UIViewRepresentable {
         let shimScript = WKUserScript(source: staticBlockShim, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(shimScript)
 
+        config.defaultWebpagePreferences.preferredContentMode = .mobile
+        // Let WebKit report the actual platform and OS version in its default user agent.
         let webView = WKWebView(frame: .zero, configuration: config)
-        // Present as Mobile Safari so web login flows don't treat the shell as an unsupported webview.
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = false
@@ -1512,7 +1528,6 @@ struct WebView: UIViewRepresentable {
             guard navigationAction.targetFrame == nil else { return nil }
 
             let popup = WKWebView(frame: .zero, configuration: configuration)
-            popup.customUserAgent = webView.customUserAgent
             popup.navigationDelegate = self
             popup.uiDelegate = self
             popup.allowsBackForwardNavigationGestures = true
