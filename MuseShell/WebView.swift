@@ -315,6 +315,8 @@ final class WebViewModel: ObservableObject {
               label: label,
               href: location.href,
               innerW: window.innerWidth, innerH: window.innerHeight,
+              vv: window.visualViewport ? { w: Math.round(window.visualViewport.width), h: Math.round(window.visualViewport.height), ot: Math.round(window.visualViewport.offsetTop), ol: Math.round(window.visualViewport.offsetLeft), scale: window.visualViewport.scale } : null,
+              scrollY: Math.round(window.scrollY || 0),
               dpr: window.devicePixelRatio,
               viewportMeta: meta ? meta.getAttribute('content') : null,
               hasShowPopover: 'showPopover' in HTMLElement.prototype,
