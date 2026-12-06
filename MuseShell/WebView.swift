@@ -81,6 +81,52 @@ final class WebViewModel: ObservableObject {
         }
     }
 
+    /// Debug helper: report page runtime state (Turbopack queue, script
+    /// counts, React hydration markers, newer-API availability, failed
+    /// chunk loads) through the "shellDebug" handler into `debugText`.
+    func probePage() {
+        guard let webView else { debugText = "网页还没加载"; return }
+        debugText = "探测中…"
+        let js = """
+        (function() {
+          function post(obj) {
+            try { window.webkit.messageHandlers.shellDebug.postMessage(JSON.stringify(obj, null, 1)); } catch (e) {}
+          }
+          try {
+            var scripts = Array.prototype.slice.call(document.scripts);
+            var failed = performance.getEntriesByType('resource')
+              .filter(function(r) { return r.name.indexOf('.js') >= 0 && r.transferSize === 0 && r.decodedBodySize === 0; })
+              .map(function(r) { return r.name.split('/').pop(); }).slice(0, 10);
+            var rootEl = document.querySelector('main') || document.body;
+            post({
+              ready: document.readyState,
+              turbopack: typeof globalThis.TURBOPACK + '/' + (Array.isArray(globalThis.TURBOPACK) ? globalThis.TURBOPACK.length : '-'),
+              scripts: scripts.length,
+              blobScripts: scripts.filter(function(s) { return s.src.indexOf('blob:') === 0; }).length,
+              rootHTMLLen: rootEl ? rootEl.innerHTML.length : -1,
+              reactKeysBody: Object.keys(document.body).filter(function(k) { return k.indexOf('__react') === 0; }).length,
+              apis: {
+                segmenter: typeof Intl.Segmenter,
+                toSorted: typeof [].toSorted,
+                hasOwn: typeof Object.hasOwn,
+                randomUUID: typeof crypto.randomUUID,
+                abortAny: typeof AbortSignal.any,
+                structuredClone: typeof structuredClone
+              },
+              failedJs: failed
+            });
+          } catch (e) {
+            post({ error: String(e) });
+          }
+        })();
+        """
+        webView.evaluateJavaScript(js) { [weak self] _, error in
+            if let error {
+                Task { @MainActor in self?.debugText = "启动探测失败：\(error.localizedDescription)" }
+            }
+        }
+    }
+
     /// Debug helper: scan the site's own JS bundles (same-origin, in-page)
     /// for native-auth endpoint paths and two_factor snippets, so the exact
     /// second-factor endpoint can be identified without a desktop capture.
@@ -397,11 +443,26 @@ struct WebView: UIViewRepresentable {
           }
           function loadTransformed(url, origEl) {
             fetch(url, { credentials: 'include' }).then(function(r) { return r.text(); }).then(function(t) {
-              var code = t;
-              try { code = transform(t); } catch (e) {}
-              var blob = new Blob([code], { type: 'text/javascript' });
+              var needsTransform = t.indexOf('static{') >= 0 || t.indexOf('static {') >= 0;
               var s = document.createElement('script');
-              s.src = URL.createObjectURL(blob);
+              s.__shellHandled = true;
+              if (!needsTransform) {
+                // No static blocks: load natively with the real URL so
+                // Turbopack bookkeeping (document.currentScript) stays intact.
+                try { desc.set.call(s, url); } catch (e) { s.src = url; }
+              } else {
+                var code = t;
+                try { code = transform(t); } catch (e) {}
+                var blob = new Blob([code], { type: 'text/javascript' });
+                s.src = URL.createObjectURL(blob);
+                // Turbopack identifies chunks via currentScript's src; make
+                // the blob script report the original chunk URL.
+                try {
+                  Object.defineProperty(s, 'src', { configurable: true, get: function() { return url; } });
+                  var origGA = s.getAttribute.bind(s);
+                  s.getAttribute = function(n) { return n === 'src' ? url : origGA(n); };
+                } catch (e) {}
+              }
               s.onload = function() { if (origEl) { try { origEl.dispatchEvent(new Event('load')); } catch (e) {} } };
               s.onerror = function() { if (origEl) { try { origEl.dispatchEvent(new Event('error')); } catch (e) {} } };
               (document.head || document.documentElement).appendChild(s);
