@@ -525,13 +525,24 @@ struct WebView: UIViewRepresentable {
             }
             return chain;
           }
-          var TOP_CSS = ';display:block !important;position:fixed !important;left:0 !important;top:0 !important;height:100% !important;width:min(85vw,340px) !important;transform:none !important;translate:none !important;scale:none !important;visibility:visible !important;opacity:1 !important;z-index:2147483646 !important;pointer-events:auto !important;';
-          var MID_CSS = ';display:block !important;width:100% !important;height:100% !important;transform:none !important;translate:none !important;scale:none !important;visibility:visible !important;opacity:1 !important;overflow:visible !important;';
+          var TOP_CSS = ';display:block !important;position:fixed !important;left:0 !important;top:0 !important;height:100% !important;width:min(85vw,340px) !important;transform:none !important;translate:none !important;scale:none !important;visibility:visible !important;opacity:1 !important;z-index:2147483646 !important;pointer-events:none !important;';
+          var MID_CSS = ';display:block !important;width:100% !important;height:100% !important;transform:none !important;translate:none !important;scale:none !important;visibility:visible !important;opacity:1 !important;overflow:visible !important;pointer-events:auto !important;';
+          function forceInner(nav) {
+            try {
+              var els = nav.querySelectorAll('*');
+              var count = 0;
+              for (var i = 0; i < els.length && count < 20; i++) {
+                var r = els[i].getBoundingClientRect();
+                if (r.width < 40 && r.height > 100) { forceEl(els[i], MID_CSS); count++; }
+              }
+            } catch (e) {}
+          }
           function strategyA(nav) {
             var chain = zeroChain(nav);
             var top = chain[chain.length - 1];
             forceEl(top, TOP_CSS);
             for (var c = 0; c < chain.length - 1; c++) forceEl(chain[c], MID_CSS);
+            forceInner(nav);
             var q = top.parentElement;
             while (q && q !== document.body) { q.style.overflow = 'visible'; q = q.parentElement; }
           }
@@ -552,6 +563,7 @@ struct WebView: UIViewRepresentable {
             }
             forceEl(top, TOP_CSS);
             for (var c = 0; c < chain.length - 1; c++) forceEl(chain[c], MID_CSS);
+            forceInner(nav);
           }
           function rescuePanel() {
             try {
@@ -626,7 +638,8 @@ struct WebView: UIViewRepresentable {
                 tap.style.cssText = 'position:fixed;left:0;top:0;width:110px;height:60px;z-index:2147483647;background:transparent;';
                 tap.addEventListener('click', function() {
                   var b2 = findMenuBtn();
-                  if (panelForced()) {
+                  // Decide by the app's own state: nav in DOM = open.
+                  if (document.querySelector('nav')) {
                     window.__shellWantOpen = false;
                     unforcePanel();
                     if (b2) b2.click();
@@ -638,6 +651,21 @@ struct WebView: UIViewRepresentable {
                     setTimeout(rescuePanel, 900);
                   }
                 });
+                if (!window.__shellDismissBound) {
+                  window.__shellDismissBound = true;
+                  document.addEventListener('click', function(ev) {
+                    try {
+                      if (!panelForced()) return;
+                      var nav = document.querySelector('nav');
+                      if (nav && (ev.target === nav || nav.contains(ev.target))) return;
+                      if (ev.target && ev.target.id === 'shellMenuTap') return;
+                      window.__shellWantOpen = false;
+                      unforcePanel();
+                      var b3 = findMenuBtn();
+                      if (b3) b3.click();
+                    } catch (e) {}
+                  }, true);
+                }
                 document.documentElement.appendChild(tap);
               }
             } catch (e) {}
