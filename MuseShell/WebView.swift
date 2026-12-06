@@ -259,6 +259,204 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(errorScript)
         config.userContentController.add(context.coordinator, name: "shellDebug")
 
+        // iOS 16.2 WebKit cannot parse class static blocks (`static{...}`,
+        // Safari 16.4+), which two muse.ai chunks use, killing the main UI.
+        // Intercept chunk loads, rewrite static blocks into static field
+        // initializers (same timing, `this` = the class), and execute the
+        // rewritten code from a blob URL (allowed by the page CSP).
+        let staticBlockShim = """
+        (function() {
+          function isSpace(ch) { return ch === ' ' || ch === '\\t' || ch === '\\n' || ch === '\\r' || ch === '\\f' || ch === '\\v'; }
+          function isIdentChar(ch) {
+            var c = ch.charCodeAt(0);
+            return (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || ch === '_' || ch === '$';
+          }
+          function matchBrace(src, openIdx) {
+            var n = src.length, depth = 0, state = 'code', lastSig = '{';
+            var tplStack = [];
+            for (var i = openIdx; i < n; i++) {
+              var c = src[i], c2 = i + 1 < n ? src[i + 1] : '';
+              if (state === 'code') {
+                if (c === '/' && c2 === '/') { state = 'lineComment'; i++; continue; }
+                if (c === '/' && c2 === '*') { state = 'blockComment'; i++; continue; }
+                if (c === "'") { state = 'sq'; continue; }
+                if (c === '"') { state = 'dq'; continue; }
+                if (c === '`') { state = 'tpl'; continue; }
+                if (c === '/') {
+                  if (lastSig === '' || '(,=:[!&|?{};+-*%<>^~'.indexOf(lastSig) >= 0) { state = 'regex'; continue; }
+                  lastSig = '/'; continue;
+                }
+                if (c === '{') { depth++; lastSig = '{'; continue; }
+                if (c === '}') {
+                  if (tplStack.length && depth === tplStack[tplStack.length - 1] + 1) {
+                    tplStack.pop(); depth--; state = 'tpl'; continue;
+                  }
+                  depth--;
+                  if (depth === 0) return i;
+                  lastSig = '}'; continue;
+                }
+                if (!isSpace(c)) lastSig = c;
+              } else if (state === 'sq' || state === 'dq') {
+                var q = state === 'sq' ? "'" : '"';
+                if (c === '\\\\') { i++; continue; }
+                if (c === q) { state = 'code'; lastSig = q; }
+              } else if (state === 'tpl') {
+                if (c === '\\\\') { i++; continue; }
+                if (c === '`') { state = 'code'; lastSig = '`'; continue; }
+                if (c === '$' && c2 === '{') { tplStack.push(depth); depth++; state = 'code'; lastSig = '{'; i++; continue; }
+              } else if (state === 'lineComment') {
+                if (c === '\\n') state = 'code';
+              } else if (state === 'blockComment') {
+                if (c === '*' && c2 === '/') { i++; state = 'code'; }
+              } else if (state === 'regex') {
+                if (c === '\\\\') { i++; continue; }
+                if (c === '[') { state = 'regexClass'; continue; }
+                if (c === '/') { state = 'code'; lastSig = '/'; continue; }
+                if (c === '\\n') { state = 'code'; }
+              } else if (state === 'regexClass') {
+                if (c === '\\\\') { i++; continue; }
+                if (c === ']') { state = 'regex'; }
+              }
+            }
+            return -1;
+          }
+          function transform(src) {
+            var out = [], i = 0, n = src.length, counter = 0;
+            var state = 'code', braceDepth = 0, tplStack = [], lastSig = '';
+            while (i < n) {
+              var c = src[i], c2 = i + 1 < n ? src[i + 1] : '';
+              if (state === 'code') {
+                if (c === '/' && c2 === '/') { state = 'lineComment'; out.push(c, c2); i += 2; continue; }
+                if (c === '/' && c2 === '*') { state = 'blockComment'; out.push(c, c2); i += 2; continue; }
+                if (c === "'") { state = 'sq'; out.push(c); i++; continue; }
+                if (c === '"') { state = 'dq'; out.push(c); i++; continue; }
+                if (c === '`') { state = 'tpl'; out.push(c); i++; continue; }
+                if (c === '/') {
+                  if (lastSig === '' || '(,=:[!&|?{};+-*%<>^~'.indexOf(lastSig) >= 0) { state = 'regex'; out.push(c); i++; continue; }
+                  out.push(c); lastSig = '/'; i++; continue;
+                }
+                if (c === '{') { braceDepth++; out.push(c); lastSig = '{'; i++; continue; }
+                if (c === '}') {
+                  if (tplStack.length && braceDepth === tplStack[tplStack.length - 1] + 1) {
+                    tplStack.pop(); braceDepth--; state = 'tpl';
+                  } else { braceDepth--; }
+                  out.push(c); lastSig = '}'; i++; continue;
+                }
+                if (c === 's' && src.substr(i, 6) === 'static') {
+                  var before = i > 0 ? src[i - 1] : ' ';
+                  var j = i + 6;
+                  while (j < n && isSpace(src[j])) j++;
+                  if (!isIdentChar(before) && src[j] === '{') {
+                    var end = matchBrace(src, j);
+                    if (end > 0) {
+                      var body = src.slice(j + 1, end);
+                      out.push('static __shellInit' + (counter++) + ' = (() => {' + body + '})();');
+                      i = end + 1; lastSig = ';'; continue;
+                    }
+                  }
+                }
+                out.push(c);
+                if (!isSpace(c)) lastSig = c;
+                i++;
+              } else if (state === 'sq' || state === 'dq') {
+                var q = state === 'sq' ? "'" : '"';
+                out.push(c);
+                if (c === '\\\\' && i + 1 < n) { out.push(src[i + 1]); i += 2; continue; }
+                if (c === q) { state = 'code'; lastSig = q; }
+                i++;
+              } else if (state === 'tpl') {
+                out.push(c);
+                if (c === '\\\\' && i + 1 < n) { out.push(src[i + 1]); i += 2; continue; }
+                if (c === '`') { state = 'code'; lastSig = '`'; i++; continue; }
+                if (c === '$' && c2 === '{') { out.push(c2); tplStack.push(braceDepth); braceDepth++; state = 'code'; lastSig = '{'; i += 2; continue; }
+                i++;
+              } else if (state === 'lineComment') {
+                out.push(c); if (c === '\\n') state = 'code'; i++;
+              } else if (state === 'blockComment') {
+                out.push(c);
+                if (c === '*' && c2 === '/') { out.push(c2); i += 2; state = 'code'; continue; }
+                i++;
+              } else if (state === 'regex') {
+                out.push(c);
+                if (c === '\\\\' && i + 1 < n) { out.push(src[i + 1]); i += 2; continue; }
+                if (c === '[') { state = 'regexClass'; i++; continue; }
+                if (c === '/') { state = 'code'; lastSig = '/'; i++; continue; }
+                if (c === '\\n') { state = 'code'; }
+                i++;
+              } else if (state === 'regexClass') {
+                out.push(c);
+                if (c === '\\\\' && i + 1 < n) { out.push(src[i + 1]); i += 2; continue; }
+                if (c === ']') { state = 'regex'; }
+                i++;
+              }
+            }
+            return out.join('');
+          }
+          function isChunk(u) {
+            return typeof u === 'string' && u.indexOf('/_next/static/') >= 0 && u.indexOf('.js') >= 0;
+          }
+          function loadTransformed(url, origEl) {
+            fetch(url, { credentials: 'include' }).then(function(r) { return r.text(); }).then(function(t) {
+              var code = t;
+              try { code = transform(t); } catch (e) {}
+              var blob = new Blob([code], { type: 'text/javascript' });
+              var s = document.createElement('script');
+              s.src = URL.createObjectURL(blob);
+              s.onload = function() { if (origEl) { try { origEl.dispatchEvent(new Event('load')); } catch (e) {} } };
+              s.onerror = function() { if (origEl) { try { origEl.dispatchEvent(new Event('error')); } catch (e) {} } };
+              (document.head || document.documentElement).appendChild(s);
+            }).catch(function() {
+              if (origEl) { try { origEl.dispatchEvent(new Event('error')); } catch (e) {} }
+            });
+          }
+          try {
+            var proto = HTMLScriptElement.prototype;
+            var desc = Object.getOwnPropertyDescriptor(proto, 'src');
+            Object.defineProperty(proto, 'src', {
+              configurable: true,
+              enumerable: desc.enumerable,
+              get: function() { return desc.get.call(this); },
+              set: function(v) {
+                if (isChunk(v) && !this.__shellHandled) {
+                  this.__shellHandled = true;
+                  loadTransformed(new URL(v, location.href).href, this);
+                  return;
+                }
+                desc.set.call(this, v);
+              }
+            });
+          } catch (e) {}
+          try {
+            var origSetAttr = Element.prototype.setAttribute;
+            Element.prototype.setAttribute = function(name, value) {
+              if (this.tagName === 'SCRIPT' && name === 'src' && isChunk(value) && !this.__shellHandled) {
+                this.__shellHandled = true;
+                loadTransformed(new URL(value, location.href).href, this);
+                return;
+              }
+              return origSetAttr.call(this, name, value);
+            };
+          } catch (e) {}
+          try {
+            var mo = new MutationObserver(function(muts) {
+              muts.forEach(function(m) {
+                m.addedNodes.forEach(function(node) {
+                  if (node.tagName === 'SCRIPT' && node.src && isChunk(node.src) && !node.__shellHandled) {
+                    node.__shellHandled = true;
+                    var url = node.src;
+                    node.remove();
+                    loadTransformed(url, null);
+                  }
+                });
+              });
+            });
+            mo.observe(document.documentElement, { childList: true, subtree: true });
+          } catch (e) {}
+        })();
+        """
+        let shimScript = WKUserScript(source: staticBlockShim, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+        config.userContentController.addUserScript(shimScript)
+
         let webView = WKWebView(frame: .zero, configuration: config)
         // Present as Mobile Safari so web login flows don't treat the shell as an unsupported webview.
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
