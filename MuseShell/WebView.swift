@@ -351,6 +351,11 @@ final class WebViewModel: ObservableObject {
               headerChain: headerChain,
               composerChain: composerChain,
               dialogs: dlgInfo,
+              frames: Array.from(document.querySelectorAll('iframe')).map(function(f) {
+                var r = f.getBoundingClientRect();
+                var cs = getComputedStyle(f);
+                return { src: (f.getAttribute('src') || '').slice(0, 70), sandbox: f.getAttribute('sandbox'), rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)], clientW: f.clientWidth, clientH: f.clientHeight, zoom: f.style.zoom, transform: f.style.transform, scaled: f.dataset.shellScaled || null, csZoom: cs.zoom, csTransform: cs.transform, parent: f.parentElement ? (f.parentElement.tagName + '.' + String(f.parentElement.className || '').slice(0, 50)) : null };
+              }),
               bodyTail: bodyKids.map(describe),
               btn: btn ? describe(btn) : null,
               navCount: navs.length,
