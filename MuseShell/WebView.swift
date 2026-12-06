@@ -675,7 +675,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;bottom:calc(16px + var(--shell-kb,0px)) !important;}[data-slot="dialog-content"]{width:100vw !important;max-width:100vw !important;height:100dvh !important;max-height:100dvh !important;}[data-slot="dialog-content"]>div{flex-direction:column !important;overflow-y:auto !important;}[data-slot="dialog-content"]>div>*{width:100% !important;max-width:100% !important;flex:none !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;bottom:calc(16px + var(--shell-kb,0px)) !important;}[data-slot="dialog-content"]{width:100vw !important;max-width:100vw !important;height:100dvh !important;max-height:100dvh !important;}[data-slot="dialog-content"]>div{flex-direction:column !important;overflow-y:auto !important;}[data-slot="dialog-content"]>div>*{width:100% !important;max-width:100% !important;flex:none !important;}[data-slot="dialog-content"]:has(nav)>div>div{flex-direction:column !important;overflow-y:auto !important;}[data-slot="dialog-content"]:has(nav)>div>div>*{width:100% !important;max-width:100% !important;flex:none !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -715,6 +715,18 @@ struct WebView: UIViewRepresentable {
                 var cr = compLayer.getBoundingClientRect();
                 var covered = cr.bottom - (vv.offsetTop + vv.height);
                 document.documentElement.style.setProperty('--shell-kb', covered > 0 ? Math.round(covered) + 'px' : '0px');
+              }
+              if (vv && btn) {
+                var ha = btn.parentElement;
+                while (ha && ha !== document.body) {
+                  var hr = ha.getBoundingClientRect();
+                  var hcs = getComputedStyle(ha);
+                  if ((hcs.position === 'absolute' || hcs.position === 'fixed') && hr.width >= window.innerWidth - 2) {
+                    ha.style.transform = vv.offsetTop > 0 ? 'translateY(' + Math.round(vv.offsetTop) + 'px)' : '';
+                    break;
+                  }
+                  ha = ha.parentElement;
+                }
               }
               var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
               for (var di = 0; di < dialogs.length; di++) {
