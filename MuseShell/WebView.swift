@@ -686,7 +686,7 @@ struct WebView: UIViewRepresentable {
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;bottom:16px !important;}[data-slot="dialog-content"]{width:100vw !important;max-width:100vw !important;height:100dvh !important;max-height:100dvh !important;}[data-slot="dialog-content"]>div{flex-direction:column !important;overflow-y:auto !important;}[data-slot="dialog-content"]>div>*{width:100% !important;max-width:100% !important;flex:none !important;}[data-slot="dialog-content"]:has(nav)>div>div{flex-direction:column !important;overflow-y:auto !important;}[data-slot="dialog-content"]:has(nav)>div>div>*{width:100% !important;max-width:100% !important;flex:none !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();
@@ -720,6 +720,23 @@ struct WebView: UIViewRepresentable {
                 document.documentElement.appendChild(tap);
               }
               tap.style.display = dockOpen() ? 'none' : 'block';
+              var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
+              for (var di = 0; di < dialogs.length; di++) {
+                var dlg = dialogs[di];
+                if (dlg.style.zoom) continue;
+                var dw = Math.max(dlg.offsetWidth, dlg.scrollWidth);
+                var fc = dlg.firstElementChild;
+                if (fc) dw = Math.max(dw, fc.scrollWidth, fc.offsetWidth);
+                var maxRight = dw;
+                var desc = dlg.querySelectorAll('*');
+                for (var dj = 0; dj < desc.length && dj < 300; dj++) {
+                  var r = desc[dj].getBoundingClientRect();
+                  if (r.right > maxRight) maxRight = r.right;
+                }
+                if (maxRight > window.innerWidth + 4) {
+                  dlg.style.zoom = (window.innerWidth / maxRight).toFixed(3);
+                }
+              }
               var dOpen = dockOpen();
               if (window.__shellDockState === undefined) window.__shellDockState = dOpen;
               if (dOpen !== window.__shellDockState) {
@@ -740,7 +757,7 @@ struct WebView: UIViewRepresentable {
             } catch (err) {}
           }, true);
           fix();
-          setInterval(fix, 1500);
+          setInterval(fix, 800);
         })();
         """
         let menuFixScript = WKUserScript(source: menuPointerFix, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
