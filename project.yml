@@ -22,6 +22,29 @@ targets:
     deploymentTarget: "16.0"
     sources:
       - path: MuseShell
+    preBuildScripts:
+      - name: Generate App Icon
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          ICON_DIR="$SRCROOT/MuseShell/Assets.xcassets/AppIcon.appiconset"
+          xcrun swift "$SRCROOT/Scripts/make_icon.swift" "$ICON_DIR/icon-1024.png"
+          sips -z 40 40 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-iphone-20@2x.png" >/dev/null
+          sips -z 60 60 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-iphone-20@3x.png" >/dev/null
+          sips -z 58 58 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-iphone-29@2x.png" >/dev/null
+          sips -z 87 87 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-iphone-29@3x.png" >/dev/null
+          sips -z 80 80 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-iphone-40@2x.png" >/dev/null
+          sips -z 120 120 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-iphone-40@3x.png" >/dev/null
+          sips -z 120 120 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-iphone-60@2x.png" >/dev/null
+          sips -z 180 180 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-iphone-60@3x.png" >/dev/null
+          sips -z 20 20 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-ipad-20@1x.png" >/dev/null
+          sips -z 40 40 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-ipad-20@2x.png" >/dev/null
+          sips -z 29 29 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-ipad-29@1x.png" >/dev/null
+          sips -z 58 58 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-ipad-29@2x.png" >/dev/null
+          sips -z 40 40 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-ipad-40@1x.png" >/dev/null
+          sips -z 80 80 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-ipad-40@2x.png" >/dev/null
+          sips -z 152 152 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-ipad-76@2x.png" >/dev/null
+          sips -z 167 167 "$ICON_DIR/icon-1024.png" --out "$ICON_DIR/icon-ipad-83.5@2x.png" >/dev/null
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.fei.museshell
