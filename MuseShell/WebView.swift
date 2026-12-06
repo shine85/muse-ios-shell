@@ -309,6 +309,14 @@ final class WebViewModel: ObservableObject {
             });
             var popEls = document.querySelectorAll('[popover]');
             var openEls = document.querySelectorAll('[data-state="open"], [role="dialog"], [data-radix-popper-content-wrapper]');
+            var popMenus = Array.prototype.slice.call(document.querySelectorAll('[role="menu"], [role="listbox"], [data-radix-popper-content-wrapper], [data-state="open"]'), 0, 6).map(function(pm) {
+              var pd = describe(pm);
+              pd.innerText = (pm.innerText || '').slice(0, 200);
+              pd.kids = Array.prototype.slice.call(pm.querySelectorAll(':scope > *, :scope > * > *'), 0, 8).map(function(k) {
+                return k.tagName + '.' + String(k.className || '').slice(0, 50) + ' role=' + (k.getAttribute('role') || '') + ' text=' + (k.textContent || '').trim().slice(0, 40);
+              });
+              return pd;
+            });
             var bodyKids = document.body ? Array.prototype.slice.call(document.body.children, -6) : [];
             var meta = document.querySelector('meta[name="viewport"]');
             return {
@@ -322,6 +330,7 @@ final class WebViewModel: ObservableObject {
               hasShowPopover: 'showPopover' in HTMLElement.prototype,
               hasShowModal: 'showModal' in HTMLDialogElement.prototype,
               popoverAttrCount: popEls.length,
+              popMenus: popMenus,
               popoverEls: Array.prototype.slice.call(popEls, 0, 4).map(describe),
               openEls: Array.prototype.slice.call(openEls, 0, 6).map(describe),
               htmlLen: document.documentElement.innerHTML.length,
@@ -1220,6 +1229,7 @@ struct WebView: UIViewRepresentable {
         private var progressObservation: NSKeyValueObservation?
         private var loadingObservation: NSKeyValueObservation?
         private weak var observedWebView: WKWebView?
+        private var keyboardObservers: [NSObjectProtocol] = []
         weak var refreshControl: UIRefreshControl?
 
         init(model: WebViewModel) {
@@ -1228,6 +1238,21 @@ struct WebView: UIViewRepresentable {
 
         func observe(_ webView: WKWebView) {
             observedWebView = webView
+            let nc = NotificationCenter.default
+            keyboardObservers.append(nc.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self, let wv = self.observedWebView,
+                      let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+                wv.scrollView.contentInset.bottom = frame.height
+                wv.scrollView.verticalScrollIndicatorInsets.bottom = frame.height
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    wv.evaluateJavaScript("if(document.activeElement){document.activeElement.scrollIntoView({block:'center'});}", completionHandler: nil)
+                }
+            })
+            keyboardObservers.append(nc.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] _ in
+                guard let self, let wv = self.observedWebView else { return }
+                wv.scrollView.contentInset.bottom = 0
+                wv.scrollView.verticalScrollIndicatorInsets.bottom = 0
+            })
             progressObservation = webView.observe(\.estimatedProgress, options: [.new]) { [weak self] wv, _ in
                 Task { @MainActor in
                     self?.model.progress = wv.estimatedProgress
