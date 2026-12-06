@@ -81,31 +81,60 @@ final class AuthClient {
     }
 
     /// Step 3 (only when the account has 2FA): submit the second-factor code.
+    /// The exact endpoint name is undocumented; probe the plausible names in
+    /// this API family's naming style. A `notFound` problem means the action
+    /// does not exist; any other response means we found it.
     func verifyTwoFactor(code: String) async throws -> String {
         await syncCookiesFromWebView()
         var notes: [String] = []
-        // Endpoint name follows this API family's confirm-* convention;
-        // try the plausible body shapes and report each attempt.
-        let attempts: [(String, [String: Any])] = [
-            ("/api/auth/native/confirm-two-factor", ["code": code, "remember_device": true]),
-            ("/api/auth/native/confirm-two-factor", ["two_factor_code": code, "remember_device": true]),
-            ("/api/auth/native/confirm-two-factor", ["otp_code": code, "remember_device": true]),
+        let candidates = [
+            "verify-two-factor",
+            "two-factor-confirm",
+            "confirm-2fa",
+            "verify-2fa",
+            "two-factor-verify",
+            "confirm-totp",
+            "verify-totp",
+            "two-factor",
+            "submit-two-factor",
+            "complete-two-factor",
+            "two-factor-complete",
+            "confirm-two-factor-code",
+            "verify-two-factor-code",
+            "checkpoint-two-factor",
         ]
-        var lastError: Error?
-        for (path, body) in attempts {
+        for name in candidates {
+            let path = "/api/auth/native/\(name)"
             do {
-                let json = try await postJSON(path: path, body: body, includeCSRF: true)
-                notes.append("\(path) 字段: \(json.keys.sorted().joined(separator: ","))")
+                let json = try await postJSON(path: path,
+                                              body: ["code": code, "remember_device": true],
+                                              includeCSRF: true)
+                notes.append("\(name) 命中，字段: \(json.keys.sorted().joined(separator: ","))")
                 if let state = json["registration_state"] as? String {
                     notes.append("registration_state=\(state)")
                 }
                 return try await finishLogin(from: json, notes: &notes)
-            } catch {
-                lastError = error
-                notes.append("\(path) \(body.keys.sorted().joined(separator: ",")) -> \(error.localizedDescription)")
+            } catch let error as AuthError {
+                if case .message(let text) = error, text.contains("notFound") {
+                    notes.append("\(name): notFound")
+                    continue
+                }
+                // Endpoint exists but rejected this body shape; try alternate fields once.
+                notes.append("\(name): \(error.localizedDescription)")
+                for body in [["two_factor_code": code, "remember_device": true] as [String: Any],
+                             ["otp_code": code, "remember_device": true] as [String: Any]] {
+                    do {
+                        let json = try await postJSON(path: path, body: body, includeCSRF: true)
+                        notes.append("\(name) 换字段命中，字段: \(json.keys.sorted().joined(separator: ","))")
+                        return try await finishLogin(from: json, notes: &notes)
+                    } catch {
+                        notes.append("\(name) \(body.keys.sorted().joined(separator: ",")): \(error.localizedDescription)")
+                    }
+                }
+                throw AuthError.message(notes.joined(separator: "\n"))
             }
         }
-        throw AuthError.message(notes.joined(separator: "\n") + "\n最后错误: \(lastError?.localizedDescription ?? "未知")")
+        throw AuthError.message("候选接口名全不存在：\n" + notes.joined(separator: "\n"))
     }
 
     private func finishLogin(from json: [String: Any], notes: inout [String]) async throws -> String {
