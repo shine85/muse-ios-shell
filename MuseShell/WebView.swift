@@ -351,6 +351,11 @@ final class WebViewModel: ObservableObject {
               headerChain: headerChain,
               composerChain: composerChain,
               dialogs: dlgInfo,
+              editors: Array.from(document.querySelectorAll('[class*="editor"], [class*="Editor"], [class*="code"], [class*="Code"], pre')).slice(0, 12).map(function(e) {
+                var r = e.getBoundingClientRect();
+                var cs = getComputedStyle(e);
+                return { el: e.tagName + '.' + String(e.className || '').slice(0, 60), rect: [Math.round(r.x), Math.round(r.y), Math.round(r.width), Math.round(r.height)], scrollW: e.scrollWidth, clientW: e.clientWidth, whiteSpace: cs.whiteSpace, overflowX: cs.overflowX, fontSize: cs.fontSize };
+              }),
               frames: Array.from(document.querySelectorAll('iframe')).map(function(f) {
                 var r = f.getBoundingClientRect();
                 var cs = getComputedStyle(f);
