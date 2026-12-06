@@ -476,16 +476,28 @@ struct WebView: UIViewRepresentable {
                     btns[b].style.position = 'relative';
                   }
                   btns[b].style.zIndex = '2147483647';
-                  // The whole header sits under the chat scroll layer;
-                  // raise every positioned ancestor too.
-                  var el = btns[b].parentElement;
-                  while (el && el !== document.body) {
-                    if (getComputedStyle(el).position !== 'static') {
-                      el.style.zIndex = '2147483647';
-                    }
-                    el = el.parentElement;
-                  }
                 }
+              }
+              // The header stays under the chat layer no matter the
+              // z-index (ancestor stacking contexts cap it), so put a
+              // transparent tap overlay on <html> that forwards taps
+              // to the real menu button.
+              if (!document.getElementById('shellMenuTap')) {
+                var tap = document.createElement('div');
+                tap.id = 'shellMenuTap';
+                tap.style.cssText = 'position:fixed;left:0;top:0;width:110px;height:60px;z-index:2147483647;background:transparent;';
+                tap.addEventListener('click', function() {
+                  var bs = document.querySelectorAll('button');
+                  for (var i = 0; i < bs.length; i++) {
+                    var t = (bs[i].textContent || '') + '|' + (bs[i].getAttribute('aria-label') || '');
+                    if (t.indexOf('聊天') >= 0 || t.indexOf('菜单') >= 0 || t.indexOf('menu') >= 0) {
+                      bs[i].click();
+                      break;
+                    }
+                  }
+                });
+                document.documentElement.appendChild(tap);
+              }
               }
             } catch (e) {}
           }
