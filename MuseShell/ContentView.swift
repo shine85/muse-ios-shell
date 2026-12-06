@@ -157,6 +157,7 @@ struct DebugView: View {
                 }
                 ToolbarItemGroup(placement: .bottomBar) {
                     Button("扫描脚本语法") { showScan = true; model.scanChunks() }
+                    Button("页面状态") { showScan = true; model.probePage() }
                     Spacer()
                     Button(copied ? "已复制" : "复制") {
                         UIPasteboard.general.string = currentText
