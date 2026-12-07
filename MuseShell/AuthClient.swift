@@ -288,6 +288,25 @@ final class AuthClient {
         if (!r.ok) {
           const lines = ['pageOrigin=' + pageOrigin, 'responseURL=' + safeResponseURL(r.url),
             'status=' + r.status, 'redirected=' + r.redirected, 'responseType=' + r.type];
+          const mediaType = (r.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+          const knownMediaTypes = ['application/json', 'application/problem+json', 'text/html', 'text/plain'];
+          lines.push('contentType=' + (knownMediaTypes.indexOf(mediaType) >= 0 ? mediaType : mediaType ? 'other' : 'missing'));
+          const trimmed = t.trim();
+          let responseFormat = trimmed.length === 0 ? 'empty' : trimmed.charAt(0) === '<' ? 'html' : 'text';
+          let problem = null;
+          if (trimmed.length > 0) {
+            try {
+              problem = JSON.parse(trimmed);
+              responseFormat = 'json';
+            } catch (_) { /* Keep the actual non-JSON format; never copy body text. */ }
+          }
+          lines.push('responseFormat=' + responseFormat);
+          if (problem && typeof problem === 'object' && !Array.isArray(problem) && typeof problem.type === 'string') {
+            const knownProblemTypes = ['checkpointRequired', 'csrfFailed', 'authFlowExpired', 'session_invalid',
+              'regionNotSupported', 'tooManyAttempts', 'invalidRequest', 'authenticationFailed', 'registrationBlocked'];
+            lines.push('problemType=' + (knownProblemTypes.indexOf(problem.type) >= 0 ? problem.type : 'unrecognized'));
+          }
+          if (r.headers.get('cf-mitigated') === 'challenge') lines.push('cfMitigated=challenge');
           const traceHeaders = [
             ['x-request-id', /^(?:[0-9a-f]{16,64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i],
             ['x-correlation-id', /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i],

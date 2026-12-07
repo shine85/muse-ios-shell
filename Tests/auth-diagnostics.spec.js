@@ -22,6 +22,16 @@ test.beforeAll(async () => {
     } else if (url.pathname === '/success') {
       response.writeHead(200, { 'Content-Type': 'application/json' });
       response.end('{"csrf_token":"success-secret"}');
+    } else if (url.pathname === '/api/auth/native/restart' && url.searchParams.has('format')) {
+      const format = url.searchParams.get('format');
+      response.writeHead(403, {
+        'Content-Type': format === 'html' ? 'text/html; private=header-secret' : 'application/json',
+        'Cf-Mitigated': format === 'html' ? 'challenge' : 'private-header-secret',
+      });
+      if (format === 'html') response.end('<!doctype html><title>Private body-secret</title>private@example.test');
+      else if (format === 'empty') response.end();
+      else if (format === 'text') response.end('private@example.test body-secret');
+      else response.end(JSON.stringify({ type: url.searchParams.get('type'), detail: 'private@example.test body-secret', checkpoint_url: 'https://example.test/?token=body-secret' }));
     } else {
       response.writeHead(403, {
         'Content-Type': 'application/json',
@@ -42,11 +52,12 @@ test.afterAll(async () => {
   if (server) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 });
 
-async function fetchWithProductionScript(page, path_) {
-  return page.evaluate(async ({ script, url }) => {
+async function fetchWithProductionScript(page, path_, method = 'GET') {
+  return page.evaluate(async ({ script, url, method }) => {
     const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-    return new AsyncFunction('url', 'method', 'headersJSON', 'body', script)(url, 'GET', '{}', null);
-  }, { script, url: origin + path_ });
+    return new AsyncFunction('url', 'method', 'headersJSON', 'body', script)(
+      url, method, method === 'POST' ? '{"Content-Type":"application/json"}' : '{}', method === 'POST' ? '{"resume":false}' : null);
+  }, { script, url: origin + path_, method });
 }
 
 // Removing failure metadata loses the only device evidence distinguishing
@@ -90,4 +101,46 @@ test('successful authentication response does not create an error diagnostic', a
   expect(result.status).toBe(200);
   expect(JSON.parse(result.text)).toEqual({ csrf_token: 'success-secret' });
   expect(result.diagnostic).toBeNull();
+});
+
+// Losing the problem classification makes a device-side checkpoint or CSRF
+// rejection indistinguishable from a generic 403. Raw body fields must stay private.
+test('POST restart classifies known API problems without copying response details', async ({ page }) => {
+  await page.goto(origin);
+  for (const type of ['checkpointRequired', 'csrfFailed', 'authFlowExpired', 'regionNotSupported']) {
+    const result = await fetchWithProductionScript(page, '/api/auth/native/restart?format=json&type=' + type, 'POST');
+    expect(result.status).toBe(403);
+    expect(result.diagnostic).toContain('responseFormat=json');
+    expect(result.diagnostic).toContain('contentType=application/json');
+    expect(result.diagnostic).toContain('problemType=' + type);
+    expect(result.diagnostic).not.toMatch(/secret|example|checkpoint_url|detail=|cfMitigated=/);
+  }
+});
+
+test('unknown and invalid problem types never enter the device diagnostic', async ({ page }) => {
+  await page.goto(origin);
+  for (const type of ['private_token_123', 'user@example.test', 'x'.repeat(200)]) {
+    const result = await fetchWithProductionScript(page, '/api/auth/native/restart?format=json&type=' + encodeURIComponent(type), 'POST');
+    expect(result.diagnostic).toContain('problemType=unrecognized');
+    expect(result.diagnostic).not.toContain(type);
+    expect(result.diagnostic).not.toMatch(/secret|example/);
+  }
+});
+
+test('HTML challenge classification excludes body text and content type parameters', async ({ page }) => {
+  await page.goto(origin);
+  const result = await fetchWithProductionScript(page, '/api/auth/native/restart?format=html', 'POST');
+  expect(result.diagnostic).toContain('responseFormat=html');
+  expect(result.diagnostic).toContain('contentType=text/html');
+  expect(result.diagnostic).toContain('cfMitigated=challenge');
+  expect(result.diagnostic).not.toMatch(/secret|example|title|private=/);
+});
+
+test('empty and invalid JSON responses retain their actual format', async ({ page }) => {
+  await page.goto(origin);
+  for (const format of ['empty', 'text']) {
+    const result = await fetchWithProductionScript(page, '/api/auth/native/restart?format=' + format, 'POST');
+    expect(result.diagnostic).toContain('responseFormat=' + format);
+    expect(result.diagnostic).not.toMatch(/secret|example|problemType=|cfMitigated=/);
+  }
 });
