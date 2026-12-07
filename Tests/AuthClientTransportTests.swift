@@ -150,7 +150,7 @@ private struct Harness {
                             webCookieStore: webData.httpCookieStore,
                             userAgentProvider: { "MuseShellTransportFixture/1.0" },
                             baseURL: servers.first.flatMap { URL(string: String($0.url.absoluteString.dropLast())) } ?? URL(string: "https://muse.ai")!,
-                            bootstrapURL: servers.last?.url.appendingPathComponent("hatch/session/bootstrap/") ?? URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!)
+                            bootstrapURL: servers.last.flatMap { URL(string: $0.url.absoluteString + "hatch/session/bootstrap/") } ?? URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!)
     }
 
     func cookie(_ name: String, value: String) throws -> HTTPCookie {
