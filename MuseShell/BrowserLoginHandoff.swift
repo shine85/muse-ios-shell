@@ -25,6 +25,7 @@ final class BrowserLoginHandoff {
     private var expectedMethod: String?
     private var attemptID: UUID?
     private var timeoutTask: Task<Void, Never>?
+    private var scriptFailed = false
 
     init(webView: WKWebView,
          origin: URL = URL(string: "https://muse.ai")!,
@@ -55,33 +56,35 @@ final class BrowserLoginHandoff {
         // Once the browser receives this script, navigation belongs to the web
         // flow. Closing the native sheet must not cancel or replay that POST.
         try await withCheckedThrowingContinuation { pending in
-                continuation = pending
-                timeoutTask = Task { [weak self] in
-                    do { try await Task.sleep(nanoseconds: 10_000_000_000) }
-                    catch { return }
-                    self?.finish(id: id, error: HandoffError.message("网页未发起认证跳转，请重试"))
-                }
-                webView.callAsyncJavaScript(Self.submitScript,
-                    arguments: ["token": token as Any? ?? NSNull(),
-                                "returnTo": returnTo,
-                                "origin": Self.originString(origin),
-                                "bootstrapURL": bootstrapURL.absoluteString],
-                    in: nil, in: .defaultClient) { [weak self] result in
-                        Task { @MainActor in
-                            guard let self, self.attemptID == id else { return }
-                            switch result {
-                            case .success(let value):
-                                guard let state = value as? String, state == "submitted" else {
-                                    self.finish(id: id, error: HandoffError.message("当前网页无法继续认证，请重新打开 Muse 后重试"))
-                                    return
-                                }
-                            case .failure:
-                                // Only the matching navigation callback can confirm
-                                // a handoff if navigation invalidates the JS context.
-                                self.finish(id: id, error: HandoffError.message("网页认证交接失败，请重新登录"))
+            continuation = pending
+            timeoutTask = Task { [weak self] in
+                do { try await Task.sleep(nanoseconds: 10_000_000_000) }
+                catch { return }
+                guard let self else { return }
+                let message = self.scriptFailed ? "网页认证交接失败，请重新登录" : "网页未发起认证跳转，请重试"
+                self.finish(id: id, error: HandoffError.message(message))
+            }
+            webView.callAsyncJavaScript(Self.submitScript,
+                arguments: ["token": token as Any? ?? NSNull(),
+                            "returnTo": returnTo,
+                            "origin": Self.originString(origin),
+                            "bootstrapURL": bootstrapURL.absoluteString],
+                in: nil, in: .defaultClient) { [weak self] result in
+                    Task { @MainActor in
+                        guard let self, self.attemptID == id else { return }
+                        switch result {
+                        case .success(let value):
+                            guard let state = value as? String, state == "submitted" else {
+                                self.finish(id: id, error: HandoffError.message("当前网页无法继续认证，请重新打开 Muse 后重试"))
+                                return
                             }
+                        case .failure:
+                            // Only the matching navigation callback can confirm
+                            // a handoff if navigation invalidates the JS context.
+                            self.scriptFailed = true
                         }
                     }
+                }
         }
     }
 
@@ -101,6 +104,7 @@ final class BrowserLoginHandoff {
         expectedMethod = nil
         timeoutTask?.cancel()
         timeoutTask = nil
+        scriptFailed = false
         if let error { pending?.resume(throwing: error) }
         else { pending?.resume() }
     }

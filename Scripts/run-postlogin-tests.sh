@@ -54,8 +54,20 @@ PY
   sources=("$output/LegacyAuthClient.swift" "$repo_root/MuseShell/PwdBrowser.swift")
   compiler_options=(-framework WebKit -D LEGACY_POSTLOGIN -framework CryptoKit)
 else
-  sources=("$repo_root/MuseShell/BrowserLoginHandoff.swift")
-  compiler_options=(-framework WebKit)
+  cp "$repo_root/MuseShell/AuthClient.swift" "$output/AuthClient.swift"
+  python3 - "$output/AuthClient.swift" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+text = path.read_text(encoding="utf-8")
+old = 'private let baseURL = URL(string: "https://muse.ai")!'
+if text.count(old) != 1:
+    raise SystemExit("Current AuthClient fixed endpoint did not match the loopback adapter")
+path.write_text(text.replace(old, 'private let baseURL = fixtureBaseURL'), encoding="utf-8")
+PY
+  sources=("$output/AuthClient.swift" "$repo_root/MuseShell/PwdBrowser.swift" "$repo_root/MuseShell/BrowserLoginHandoff.swift")
+  compiler_options=(-framework WebKit -framework CryptoKit)
 fi
 
 if ! xcrun --sdk macosx swiftc \
@@ -77,12 +89,12 @@ fi
 
 if [[ "$legacy" != 1 ]]; then
   failed=0
-  for check in {0..3}; do
+  for check in {0..4}; do
     if ! "$output/PostLoginHandoffTests" "$check"; then
       failed=$((failed + 1))
     fi
   done
-  echo "Post-login browser checks: $((4 - failed))/4 passed"
+  echo "Post-login browser checks: $((5 - failed))/5 passed"
   test "$failed" = 0
   exit $?
 fi

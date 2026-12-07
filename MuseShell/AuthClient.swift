@@ -33,6 +33,8 @@ final class AuthClient {
         session = URLSession(configuration: config)
     }
 
+    deinit { session.invalidateAndCancel() }
+
     enum AuthError: Error, LocalizedError {
         case message(String)
         var errorDescription: String? {
@@ -58,11 +60,11 @@ final class AuthClient {
         // The web view has already loaded muse.ai and passed the aymh
         // anti-bot gateway; reuse its cookies so native calls look like
         // they come from the same browser session.
-        await syncCookiesFromWebView()
+        try await syncCookiesFromWebView()
         try await get(baseURL.appendingPathComponent("/"))
         try await restart()
         let result = try await sendOTP(identifier: identifier)
-        await syncCookiesToWebView() // persist auth cookies in both stores
+        try await syncCookiesToWebView() // persist auth cookies in both stores
         return result
     }
 
@@ -76,7 +78,7 @@ final class AuthClient {
     /// Password login: restart (for the password encryption key) -> send-otp
     /// (establishes the flow) -> confirm-password with #PWD_BROWSER ciphertext.
     func loginWithPassword(identifier: String, password: String) async throws -> VerifyOutcome {
-        await syncCookiesFromWebView()
+        try await syncCookiesFromWebView()
         try await get(baseURL.appendingPathComponent("/"))
         try await restart()
         if flowState == "new" {
@@ -175,18 +177,20 @@ final class AuthClient {
     }
 
     /// Copy every cookie from the URLSession storage into the web view store.
-    func syncCookiesToWebView() async {
+    func syncCookiesToWebView() async throws {
         let store = webCookieStore
         for cookie in cookieStorage.cookies ?? [] {
-            if Task.isCancelled { return }
+            try Task.checkCancellation()
             await store.setCookie(cookie)
         }
+        try Task.checkCancellation()
     }
 
     /// Copy the web view's cookies into the URLSession storage.
-    func syncCookiesFromWebView() async {
+    func syncCookiesFromWebView() async throws {
         let store = webCookieStore
         let cookies = await store.allCookies()
+        try Task.checkCancellation()
         for cookie in cookies {
             cookieStorage.setCookie(cookie)
         }

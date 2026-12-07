@@ -20,7 +20,7 @@ final class WebViewModel: ObservableObject {
         loginHandoff = handoff
         defer { loginHandoff = nil }
         try Task.checkCancellation()
-        await client.syncCookiesToWebView()
+        try await client.syncCookiesToWebView()
         try Task.checkCancellation()
         guard webView === self.webView else { throw CancellationError() }
         try await handoff.submit(token: request.token, returnTo: request.returnTo)
