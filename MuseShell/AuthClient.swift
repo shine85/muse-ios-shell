@@ -7,6 +7,7 @@ import WebKit
 ///   -> POST /api/auth/native/confirm-otp -> POST auth.meta.com/hatch/session/bootstrap/
 /// Session cookies collected along the way are copied into the WKWebView
 /// cookie store so the shell opens already signed in.
+@MainActor
 final class AuthClient {
     static let shared = AuthClient()
 
