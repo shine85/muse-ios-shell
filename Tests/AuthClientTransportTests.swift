@@ -16,7 +16,11 @@ private struct ReceivedRequest {
     let request: URLRequest
     let body: Data
 
-    var path: String { request.url?.path ?? "" }
+    // URL.path strips a directory's trailing slash on Darwin. HTTP routing
+    // needs the actual URL component, including bootstrap's required slash.
+    var path: String {
+        request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.path } ?? ""
+    }
     var host: String { request.url?.host ?? "" }
     var method: String { request.httpMethod ?? "GET" }
 
