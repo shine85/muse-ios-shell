@@ -46,6 +46,26 @@ final class AuthDiagnostics {
         if events.count > Self.limit { events.removeFirst(events.count - Self.limit) }
     }
 
+    static let pageSummaryScript = """
+    JSON.stringify({ready: ['loading','interactive','complete'].includes(document.readyState) ? document.readyState : 'unknown', legacyErrorCount: Array.isArray(window.__shellErrors) ? Math.min(window.__shellErrors.length, 999) : 0})
+    """
+
+    func export(pageSummary: String?, url: URL?, build: String) -> String {
+        let page = pageSummary?.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        let ready = page?["ready"] as? String ?? "unknown"
+        let count = page?["legacyErrorCount"] as? Int ?? 0
+        let report: [String: Any] = [
+            "ready": ["loading", "interactive", "complete"].contains(ready) ? ready : "unknown",
+            "legacyErrorCount": min(max(count, 0), 999), "route": Self.safeRoute(url),
+            "build": build.count <= 30 && build.allSatisfy { $0.isNumber || $0 == "." } ? build : "unknown",
+            "authDiagnostics": events
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) else {
+            return "诊断序列化失败"
+        }
+        return String(decoding: data, as: UTF8.self)
+    }
+
     static func safeRoute(_ url: URL?) -> String {
         guard let url else { return "none" }
         guard url.scheme == "https" else { return "other" }
@@ -95,10 +115,10 @@ final class AuthDiagnostics {
 
     private static func mime(_ value: String?) -> String {
         guard let value else { return "missing" }
-        let value = value.lowercased().split(separator: ";").first.map(String.init) ?? ""
-        if value == "application/json" || value == "application/problem+json" { return "json" }
-        if value == "text/html" || value == "application/xhtml+xml" { return "html" }
-        return value == "text/plain" ? "text" : "other"
+        let mediaType = value.lowercased().split(separator: ";").first.map(String.init) ?? ""
+        if mediaType == "application/json" || mediaType == "application/problem+json" { return "json" }
+        if mediaType == "text/html" || mediaType == "application/xhtml+xml" { return "html" }
+        return mediaType == "text/plain" ? "text" : "other"
     }
 
     private static func valueType(_ value: Any?) -> String {

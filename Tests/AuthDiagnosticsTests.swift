@@ -127,6 +127,26 @@ struct AuthDiagnosticsTests {
         try await Task.sleep(nanoseconds: 150_000_000)
         try require(browser.events.count == beforeUnwatched, "Only exact restart/start page requests may be observed")
         try await foreignOriginMustNotObserve(script: script)
+        _ = try await browser.run("window.__shellErrors = [secret]; return true;", arguments: ["secret": secret])
+        let pageSummary = try await browser.run("return " + AuthDiagnostics.pageSummaryScript) as? String
+        let exportLog = AuthDiagnostics()
+        browser.events.forEach { exportLog.record($0) }
+        let privateURL = URL(string: "https://muse.ai/login?token=\(secret)#\(secret)")!
+        let report = exportLog.export(pageSummary: pageSummary, url: privateURL, build: "148.1")
+        let reportJSON = try JSONSerialization.jsonObject(with: Data(report.utf8)) as? [String: Any]
+        try require(reportJSON?["legacyErrorCount"] as? Int == 1,
+                    "Export must count legacy page errors without including their text")
+        let exportedEvents = reportJSON?["authDiagnostics"] as? [[String: Any]]
+        try require(exportedEvents?.contains { $0["stage"] as? String == "restart" && $0["format"] as? String == "object" } == true,
+                    "Safe export must retain the observed authentication event")
+        try require(!report.contains(secret) && !report.contains("token=") && !report.contains("__shellErrors"),
+                    "Export must not leak legacy error text or URL query and fragment values")
+        let maliciousSummary = "{\"ready\":\"\(secret)\",\"legacyErrorCount\":1,\"unknown\":\"\(secret)\",\"errors\":[\"\(secret)\"]}"
+        let maliciousReport = exportLog.export(pageSummary: maliciousSummary, url: privateURL, build: "148.1")
+        let maliciousJSON = try JSONSerialization.jsonObject(with: Data(maliciousReport.utf8)) as? [String: Any]
+        try require(maliciousJSON?["ready"] as? String == "unknown" && maliciousJSON?["legacyErrorCount"] as? Int == 1 &&
+                    maliciousJSON?["unknown"] == nil && maliciousJSON?["errors"] == nil && !maliciousReport.contains(secret),
+                    "Untrusted summary fields and unknown ready values must not pass into the export")
         #endif
         let data = try JSONSerialization.data(withJSONObject: browser.events, options: [.sortedKeys])
         let rendered = String(decoding: data, as: UTF8.self)

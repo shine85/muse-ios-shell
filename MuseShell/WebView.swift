@@ -94,17 +94,13 @@ final class WebViewModel: ObservableObject {
     func pageErrors() async -> String {
         guard let webView else { return "网页还没加载" }
         return await withCheckedContinuation { continuation in
-            webView.evaluateJavaScript("JSON.stringify({errors: window.__shellErrors || [], ready: document.readyState})") { result, error in
+            webView.evaluateJavaScript(AuthDiagnostics.pageSummaryScript) { result, error in
                 if let text = result as? String {
-                    let page = text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }
-                    let report: [String: Any] = ["page": page ?? [:],
-                        "route": AuthDiagnostics.safeRoute(webView.url),
-                        "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
-                        "authDiagnostics": self.authDiagnostics.events]
-                    let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
-                    continuation.resume(returning: data.map { String(decoding: $0, as: UTF8.self) } ?? "诊断序列化失败")
+                    continuation.resume(returning: self.authDiagnostics.export(pageSummary: text, url: webView.url,
+                        build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"))
                 } else {
-                    continuation.resume(returning: "读取失败：\(error?.localizedDescription ?? "无结果")")
+                    continuation.resume(returning: self.authDiagnostics.export(pageSummary: nil, url: webView.url,
+                        build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"))
                 }
             }
         }
