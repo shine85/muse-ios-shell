@@ -17,6 +17,11 @@ struct LegacyWebKitAuthBridgeTests {
                 }
                 let headersOK = request.value(forHTTPHeaderField: "Sec-Fetch-Site") == "same-origin" && request.value(forHTTPHeaderField: "Sec-Fetch-Dest") == "empty" && request.value(forHTTPHeaderField: "Sec-Fetch-Mode") == "cors"
                 if !headersOK { return (403, ["Content-Type": "application/json"], Data("{\"error\":\"Forbidden\"}".utf8)) }
+                if path == "/api/auth/save-account" { return (200, ["Set-Cookie": "fixture_parallel=kept; Path=/; HttpOnly"], Data("{}".utf8)) }
+                if path == "/api/hatch/stateful-sharing" {
+                    if String(data: request.httpBody ?? Data(), encoding: .utf8) == "slow" { Thread.sleep(forTimeInterval: 0.25) }
+                    return (200, ["Set-Cookie": "fixture_cancel=must-not-write; Path=/; HttpOnly"], Data("{}".utf8))
+                }
                 if path == "/api/auth/check" {
                     let cookie = request.value(forHTTPHeaderField: "Cookie") ?? ""
                     let body = try JSONSerialization.data(withJSONObject: ["cookie": cookie, "body": String(data: request.httpBody ?? Data(), encoding: .utf8) ?? "", "origin": request.value(forHTTPHeaderField: "Origin") ?? ""])
@@ -48,6 +53,9 @@ struct LegacyWebKitAuthBridgeTests {
                 if (denied.status !== 403 || (await denied.json()).error !== 'fixture-denied') return 'failure-hidden';
                 const deleted = await fetch('/api/auth/check',{method:'POST',body:'{}'});
                 if ((await deleted.json()).cookie.includes('fixture_auth=')) return 'cookie-delete-loss';
+                await Promise.all([fetch('/api/auth/save-account',{method:'POST',body:'{}'}),fetch('/api/auth/native/restart',{method:'POST',body:'{}'})]);
+                const parallel = await (await fetch('/api/auth/check',{method:'POST',body:'{}'})).json();
+                if (!parallel.cookie.includes('fixture_parallel=kept') || !parallel.cookie.includes('fixture_auth=rotated')) return 'parallel-cookie-loss';
                 try { await fetch('/api/auth/native/start',{method:'POST',body:'{}'}); return 'redirect-followed'; } catch (_) {}
                 try { await fetch('/api/auth/native/restart',{method:'POST',body:'{}',headers:{'Authorization':'must-not-send'}}); return 'unsafe-header-sent'; } catch (_) {}
                 const abort = new AbortController(); abort.abort();
@@ -56,8 +64,27 @@ struct LegacyWebKitAuthBridgeTests {
                 """) as? String
             try check(result == "passed", "Actual WK/native bridge failed: \(result ?? "missing result")")
             try check(!server.received.contains { $0.url?.path == "/redirect-target" }, "Redirect must not reach the destination")
+            let before = server.received.count
+            let blocked = try await driver.run("""
+                try { await window.webkit.messageHandlers.shellAuthFetch.postMessage({action:'fetch',id:'581f1c21-776c-4dd4-8b2f-55765ac6356f',url:location.origin+'/not-an-auth-route',method:'POST',credentials:'include',headers:{},body:'e30='}); return false; } catch (_) { return true; }
+                """) as? Bool
+            try check(blocked == true && server.received.count == before, "Raw handler must independently reject non-authentication routes")
+            let childBlocked = try await driver.run("""
+                return await new Promise(resolve => {
+                  window.addEventListener('message',e=>resolve(e.data==='blocked'),{once:true});
+                  const child=document.createElement('iframe');
+                  child.srcdoc="<script>window.webkit.messageHandlers.shellAuthFetch.postMessage({action:'fetch',id:'581f1c21-776c-4dd4-8b2f-55765ac63560',url:parent.location.origin+'/api/auth/native/restart',method:'POST',credentials:'include',headers:{},body:'e30='}).then(()=>parent.postMessage('accepted','*'),()=>parent.postMessage('blocked','*'));</script>";
+                  document.body.appendChild(child);
+                });
+                """) as? Bool
+            try check(childBlocked == true && server.received.count == before, "Same-origin child frame must not use the native handler")
+            _ = try await driver.run("window.pendingCompatibility = fetch('/api/hatch/stateful-sharing',{method:'POST',body:'slow'}).then(()=> 'unexpected-success',()=> 'rejected'); return true;")
+            try await Task.sleep(nanoseconds: 50_000_000)
+            driver.bridge.cancelForNavigation()
+            let cancelled = try await driver.run("return await window.pendingCompatibility;") as? String
+            try check(cancelled == "rejected", "A navigation generation change must reject the previous document's request")
             let cookies = await driver.browser.configuration.websiteDataStore.httpCookieStore.allCookies()
-            try check(!cookies.contains { $0.name == "fixture_auth" }, "Expired response cookie must be removed from the actual WK store")
+            try check(!cookies.contains { $0.name == "fixture_cancel" }, "Cancelled previous-document response must not write cookies")
             print("PASS: real WK/native loopback metadata, Cookie rotation/HttpOnly/deletion/omit, bytes, HTTP errors, redirect rejection, Response clone and pre-cancellation")
         } catch {
             let text = (error as? Failure)?.message ?? error.localizedDescription
@@ -92,6 +119,8 @@ private final class Driver: NSObject, WKNavigationDelegate {
         }
     }
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { loading?.resume(); loading = nil }
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { bridge.cancelForNavigation() }
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { bridge.documentDidCommit() }
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { loading?.resume(throwing:error); loading=nil }
     func run(_ script: String) async throws -> Any {
         try await withCheckedThrowingContinuation { continuation in

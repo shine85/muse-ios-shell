@@ -1312,7 +1312,7 @@ struct WebView: UIViewRepresentable {
             let bridge = LegacyWebKitAuthBridge(userAgent: webView.customUserAgent!)
             bridge.attach(to: webView)
             config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: LegacyWebKitAuthBridge.handlerName)
-            config.userContentController.addUserScript(WKUserScript(source: LegacyWebKitAuthBridge.pageScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            config.userContentController.addUserScript(WKUserScript(source: LegacyWebKitAuthBridge.pageScript(origin: LegacyWebKitAuthBridge.origin), injectionTime: .atDocumentStart, forMainFrameOnly: true))
             context.coordinator.authCompatibility = bridge
         }
         webView.navigationDelegate = context.coordinator
@@ -1522,6 +1522,10 @@ struct WebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
             authCompatibility?.cancelForNavigation()
+        }
+
+        func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            authCompatibility?.documentDidCommit()
         }
 
         private func recordNavigationFailure(_ webView: WKWebView, error: Error) {

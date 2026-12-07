@@ -25,6 +25,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
     }
     private weak var webView: WKWebView?
     private var generation = UUID()
+    private var navigationPending = false
     private var jobs: [String: Task<Void, Never>] = [:]
     private let userAgent: String
     private let timeout: TimeInterval = 30
@@ -41,12 +42,18 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
     func attach(to webView: WKWebView) { self.webView = webView }
 
     func cancelForNavigation() {
+        navigationPending = true
         generation = UUID()
         for task in jobs.values { task.cancel() }
         jobs.removeAll()
     }
 
-    static func pageScript(origin: URL = origin) -> String {
+    func documentDidCommit() {
+        cancelForNavigation()
+        navigationPending = false
+    }
+
+    static func pageScript(origin: URL) -> String {
         let encodedOrigin = String(data: try! JSONSerialization.data(withJSONObject: origin.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), options: .fragmentsAllowed), encoding: .utf8)!
         let encodedRoutes = String(data: try! JSONSerialization.data(withJSONObject: routes.sorted()), encoding: .utf8)!
         return fetchScript.replacingOccurrences(of: "__LEGACY_AUTH_ORIGIN__", with: encodedOrigin)
@@ -66,7 +73,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         if body["action"] as? String == "cancel" {
             jobs[id]?.cancel(); replyHandler(NSNull(), nil); return
         }
-        guard body["action"] as? String == "fetch", jobs[id] == nil, jobs.count < 16,
+        guard !navigationPending, body["action"] as? String == "fetch", jobs[id] == nil, jobs.count < 16,
               let urlText = body["url"] as? String, let url = URL(string: urlText),
               Self.sameOrigin(url), url.user == nil, url.password == nil,
               Self.routes.contains(url.path), URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath == url.path,
