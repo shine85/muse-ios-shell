@@ -10,9 +10,8 @@ import WebKit
 final class AuthClient {
     static let shared = AuthClient()
 
-    /// All auth traffic goes through the WKWebView's own fetch so the
-    /// network stack, TLS fingerprint, headers and cookies are exactly
-    /// the browser's. Set by the web view representable at creation.
+    /// Auth requests use this WKWebView's fetch, network stack, and cookie
+    /// session. Set by the web view representable at creation.
     weak var webView: WKWebView?
 
     private var csrfToken: String?
@@ -248,8 +247,7 @@ final class AuthClient {
 
     // MARK: - HTTP helpers (all through the web view's own fetch)
 
-    /// Runs fetch inside the WKWebView so TLS, headers and cookies are
-    /// exactly the browser's. Returns (status, body text).
+    /// Runs fetch in the active WKWebView session. Returns (status, body text).
     private func webFetch(url: String, method: String, headers: [String: String], body: String?) async throws -> (Int, String) {
         guard let webView else { throw AuthError.message("网页还没加载") }
         let headersJSON = (try? JSONSerialization.data(withJSONObject: headers))
@@ -261,7 +259,7 @@ final class AuthClient {
         const t = await r.text();
         return { status: r.status, text: t };
         """
-        var args: [String: Any] = ["url": url, "method": method, "headersJSON": headersJSON]
+        var args: [String: Any] = ["url": url, "method": method, "headersJSON": headersJSON, "body": NSNull()]
         if let body { args["body"] = body }
         let result = try await webView.callAsyncJavaScript(js, arguments: args, in: nil, contentWorld: .page)
         guard let dict = result as? [String: Any],

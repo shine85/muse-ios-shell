@@ -576,7 +576,7 @@ struct WebView: UIViewRepresentable {
           var previewDebounce = 0;
           function schedulePreviewFit() {
             if (previewDebounce) return;
-            previewDebounce = requestAnimationFrame(function() { previewDebounce = 0; fitPreview(); });
+            previewDebounce = setTimeout(function() { previewDebounce = 0; fitPreview(); }, 0);
           }
           function previewStyle(id, css) {
             var style = document.getElementById(id);
@@ -589,17 +589,16 @@ struct WebView: UIViewRepresentable {
             return r.width > 0 && r.height > 0 && cs.display !== 'none' && cs.visibility !== 'hidden';
           }
           function rememberEmbedRatio(el) {
+            if (el.__shellPreviewAspectRatio) return el.__shellPreviewAspectRatio;
             var width = Number(el.getAttribute('width'));
             var height = Number(el.getAttribute('height'));
             if (!(width > 0 && height > 0)) {
               var cs = getComputedStyle(el);
-              var declared = cs.aspectRatio;
-              var match = declared && declared.match(/^([\d.]+)\s*\/\s*([\d.]+)$/);
-              if (match && Number(match[1]) > 0 && Number(match[2]) > 0) {
-                width = Number(match[1]); height = Number(match[2]);
+              var parts = (cs.aspectRatio || '').split('/');
+              if (parts.length === 2 && Number(parts[0]) > 0 && Number(parts[1]) > 0) {
+                width = Number(parts[0]); height = Number(parts[1]);
               } else {
-                var rect = el.getBoundingClientRect();
-                if (rect.width > 0 && rect.height > 0) { width = rect.width; height = rect.height; }
+                width = parseFloat(cs.width); height = parseFloat(cs.height);
               }
             }
             if (width > 0 && height > 0) el.__shellPreviewAspectRatio = width + ' / ' + height;
@@ -635,6 +634,29 @@ struct WebView: UIViewRepresentable {
               return !all.some(function(other, otherIndex) { return otherIndex !== index && other.contains(root); });
             });
           }
+          function releaseFixedPages(container) {
+            container.__shellViewerOwnsZoom = true;
+            container.classList.remove('shell-preview-page-host');
+            if (previewObserver && previewRoots.indexOf(container) < 0) previewObserver.unobserve(container);
+            var pages = container.querySelectorAll('.shell-preview-fixed-page');
+            for (var i = 0; i < pages.length; i++) {
+              var page = pages[i];
+              var state = page.__shellFixedPage;
+              if (!state || page.parentElement !== container) continue;
+              // Restore only values still owned by the shell; the viewer may have changed both.
+              if (page.style.marginBottom === state.appliedMargin && page.style.getPropertyPriority('margin-bottom') === state.appliedMarginPriority) {
+                page.style.setProperty('margin-bottom', state.marginBottom, state.marginPriority);
+              }
+              if (page.style.transform === state.applied && page.style.getPropertyPriority('transform') === state.transformPriority) {
+                page.style.setProperty('transform', state.transform, state.transformPriority);
+              }
+              if (page.style.transformOrigin === 'left top' && page.style.getPropertyPriority('transform-origin') === 'important') {
+                page.style.setProperty('transform-origin', state.origin, state.originPriority);
+              }
+              page.classList.remove('shell-preview-fixed-page');
+              if (previewObserver) previewObserver.unobserve(page);
+            }
+          }
           function fitPreview() {
             var previousRoots = previewRoots;
             previewRoots = getPreviewRoots();
@@ -642,15 +664,54 @@ struct WebView: UIViewRepresentable {
             for (var ratioIndex = 0; ratioIndex < allEmbeds.length; ratioIndex++) rememberEmbedRatio(allEmbeds[ratioIndex]);
             for (var oldIndex = 0; oldIndex < previousRoots.length; oldIndex++) {
               if (previewRoots.indexOf(previousRoots[oldIndex]) < 0) {
-                previousRoots[oldIndex].classList.remove('shell-responsive-preview');
+                if (previousRoots[oldIndex].classList.contains('shell-responsive-preview')) previousRoots[oldIndex].classList.remove('shell-responsive-preview');
                 if (previewObserver) previewObserver.unobserve(previousRoots[oldIndex]);
               }
             }
-            previewStyle('shellPreviewCss', '.shell-responsive-preview{max-width:100%; min-width:0}.shell-responsive-preview>*{max-width:100% !important; min-width:0 !important}.shell-responsive-preview img,.shell-responsive-preview video,.shell-responsive-preview canvas,.shell-responsive-preview svg,.shell-responsive-preview embed,.shell-responsive-preview object,.shell-responsive-preview iframe{max-width:100%; height:auto}.shell-responsive-preview iframe,.shell-responsive-preview embed,.shell-responsive-preview object{max-height:80vh; width:auto}.shell-responsive-preview pre,.shell-responsive-preview code{max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere}.shell-responsive-preview table{max-width:100%; width:max-content; display:block; overflow-x:auto}.shell-responsive-preview [class*="editor"] [class*="line"],.shell-responsive-preview [class*="Editor"] [class*="line"]{white-space:pre-wrap; overflow-wrap:anywhere}.shell-preview-media{box-sizing:border-box;max-width:100%;height:auto}');
+            previewStyle('shellPreviewCss', '.shell-responsive-preview{max-width:100%; min-width:0}.shell-responsive-preview>*{max-width:100% !important; min-width:0 !important}.shell-responsive-preview img,.shell-responsive-preview video,.shell-responsive-preview canvas,.shell-responsive-preview svg,.shell-responsive-preview embed,.shell-responsive-preview object,.shell-responsive-preview iframe{box-sizing:border-box;max-width:100% !important;height:auto !important}.shell-responsive-preview iframe,.shell-responsive-preview embed,.shell-responsive-preview object{width:auto}.shell-responsive-preview pre,.shell-responsive-preview code{max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}.shell-responsive-preview table{max-width:100%;width:max-content;display:block;overflow-x:auto}.shell-preview-media{box-sizing:border-box;max-width:100% !important;height:auto !important}.shell-preview-page-host{max-width:100%;overflow-x:hidden !important;overflow-y:auto !important}.shell-responsive-preview .shell-preview-fixed-page{max-width:none !important;transform-origin:top left}');
             for (var i = 0; i < previewRoots.length; i++) {
               var root = previewRoots[i];
-              root.classList.add('shell-responsive-preview');
+              if (!root.classList.contains('shell-responsive-preview')) root.classList.add('shell-responsive-preview');
               if (previewObserver) previewObserver.observe(root);
+              var pages = root.querySelectorAll('.docx,[class*="docx-page"],[class*="pdf-page"],[class*="slide-page"],[data-page-number]');
+              for (var pageIndex = 0; pageIndex < pages.length; pageIndex++) {
+                var page = pages[pageIndex];
+                var container = page.parentElement;
+                if (!container || container === document.body || container.__shellViewerOwnsZoom) continue;
+                var state = page.__shellFixedPage;
+                if (!state) {
+                  var pageStyle = getComputedStyle(page);
+                  if (pageStyle.transform !== 'none' || !(page.offsetWidth > 0 && page.offsetHeight > 0)) continue;
+                  state = page.__shellFixedPage = { marginBottom: page.style.marginBottom, marginPriority: page.style.getPropertyPriority('margin-bottom'), baseMargin: parseFloat(pageStyle.marginBottom) || 0, transform: page.style.transform, transformPriority: page.style.getPropertyPriority('transform'), origin: page.style.transformOrigin, originPriority: page.style.getPropertyPriority('transform-origin'), applied: page.style.transform, shift: 0 };
+                }
+                // Respect a viewer's own zoom controls after it takes ownership of the transform.
+                if (page.style.transform !== state.applied || page.style.getPropertyPriority('transform') !== state.transformPriority) {
+                  releaseFixedPages(container);
+                  continue;
+                }
+                if (!page.classList.contains('shell-preview-fixed-page')) page.classList.add('shell-preview-fixed-page');
+                if (!container.classList.contains('shell-preview-page-host')) container.classList.add('shell-preview-page-host');
+                var containerStyle = getComputedStyle(container);
+                var paddingLeft = parseFloat(containerStyle.paddingLeft) || 0;
+                var paddingRight = parseFloat(containerStyle.paddingRight) || 0;
+                var scale = Math.min(1, (container.clientWidth - paddingLeft - paddingRight) / page.offsetWidth);
+                if (!(scale > 0)) continue;
+                if (page.style.transformOrigin !== 'left top' || page.style.getPropertyPriority('transform-origin') !== 'important') page.style.setProperty('transform-origin', 'left top', 'important');
+                var containerRect = container.getBoundingClientRect();
+                var containerScale = container.offsetWidth > 0 ? containerRect.width / container.offsetWidth : 1;
+                var naturalLeft = page.getBoundingClientRect().left - state.shift * containerScale;
+                var contentLeft = containerRect.left + (container.clientLeft + paddingLeft) * containerScale;
+                var shift = (contentLeft - naturalLeft) / containerScale;
+                var transform = 'translateX(' + shift + 'px) scale(' + scale + ')';
+                var margin = scale < 1 ? (state.baseMargin - page.offsetHeight * (1 - scale)) + 'px' : state.marginBottom;
+                if (page.style.transform !== transform) page.style.setProperty('transform', transform, state.transformPriority);
+                if (page.style.marginBottom !== margin) page.style.setProperty('margin-bottom', margin, state.marginPriority);
+                state.applied = page.style.transform;
+                state.appliedMargin = page.style.marginBottom;
+                state.appliedMarginPriority = page.style.getPropertyPriority('margin-bottom');
+                state.shift = shift;
+                if (previewObserver) { previewObserver.observe(page); previewObserver.observe(container); }
+              }
               var frames = root.querySelectorAll('iframe');
               for (var j = 0; j < frames.length; j++) {
                 if (!frames[j].__shellPreviewLoadHook) {
@@ -658,23 +719,26 @@ struct WebView: UIViewRepresentable {
                   frames[j].addEventListener('load', schedulePreviewFit);
                 }
                 var frameRatio = rememberEmbedRatio(frames[j]);
-                if (frameRatio) frames[j].style.aspectRatio = frameRatio;
+                if (frameRatio && frames[j].style.aspectRatio !== frameRatio) frames[j].style.aspectRatio = frameRatio;
                 try {
                   var doc = frames[j].contentDocument;
                   if (!doc || (doc.contentType && doc.contentType.toLowerCase().indexOf('pdf') >= 0)) continue;
                   var childStyle = doc.getElementById('shellChildPreviewCss');
                   if (!childStyle) { childStyle = doc.createElement('style'); childStyle.id = 'shellChildPreviewCss'; doc.documentElement.appendChild(childStyle); }
-                  childStyle.textContent = 'html,body{max-width:100%; overflow-x:auto}img,video,canvas,svg,embed,object,iframe{max-width:100%}pre,code{max-width:100%; white-space:pre-wrap; overflow-wrap:anywhere}table{max-width:100%; display:block; overflow-x:auto}';
+                  var childCss = 'html,body{max-width:100%;overflow-x:auto}img,video,canvas,svg,embed,object,iframe{box-sizing:border-box;max-width:100% !important;height:auto !important}pre,code{max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}table{max-width:100%;display:block;overflow-x:auto}';
+                  if (childStyle.textContent !== childCss) childStyle.textContent = childCss;
                 } catch (e) {}
               }
             }
             var embeds = document.querySelectorAll('iframe,embed,object');
             for (var embedIndex = 0; embedIndex < embeds.length; embedIndex++) {
-              if (previewRoots.some(function(root) { return root.contains(embeds[embedIndex]); })) embeds[embedIndex].classList.remove('shell-preview-media');
+              if (previewRoots.some(function(root) { return root.contains(embeds[embedIndex]); })) {
+                if (embeds[embedIndex].classList.contains('shell-preview-media')) embeds[embedIndex].classList.remove('shell-preview-media');
+              }
               else if (rememberEmbedRatio(embeds[embedIndex])) {
-                embeds[embedIndex].style.aspectRatio = embeds[embedIndex].__shellPreviewAspectRatio;
-                embeds[embedIndex].classList.add('shell-preview-media');
-              } else embeds[embedIndex].classList.remove('shell-preview-media');
+                if (embeds[embedIndex].style.aspectRatio !== embeds[embedIndex].__shellPreviewAspectRatio) embeds[embedIndex].style.aspectRatio = embeds[embedIndex].__shellPreviewAspectRatio;
+                if (!embeds[embedIndex].classList.contains('shell-preview-media')) embeds[embedIndex].classList.add('shell-preview-media');
+              } else if (embeds[embedIndex].classList.contains('shell-preview-media')) embeds[embedIndex].classList.remove('shell-preview-media');
             }
           }
           previewObserver = window.ResizeObserver ? new ResizeObserver(schedulePreviewFit) : null;
@@ -689,6 +753,12 @@ struct WebView: UIViewRepresentable {
           previewMutations = new MutationObserver(function(records) {
             for (var i = 0; i < records.length; i++) {
               var record = records[i];
+              if (record.type === 'attributes' && record.attributeName === 'style') {
+                var fixedState = record.target.__shellFixedPage;
+                if (fixedState && record.target.parentElement && !record.target.parentElement.__shellViewerOwnsZoom && (record.target.style.transform !== fixedState.applied || record.target.style.getPropertyPriority('transform') !== fixedState.transformPriority)) { schedulePreviewFit(); return; }
+                if (previewRoots.indexOf(record.target) >= 0 || record.target.classList.contains('shell-preview-page-host')) { schedulePreviewFit(); return; }
+                continue;
+              }
               var ancestor = record.target.nodeType === 1 ? record.target : record.target.parentElement;
               while (ancestor && ancestor !== document.body) {
                 if (hasPreviewSemantics(ancestor)) { schedulePreviewFit(); return; }
@@ -705,7 +775,7 @@ struct WebView: UIViewRepresentable {
               }
             }
           });
-          previewMutations.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-testid'] });
+          previewMutations.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-testid', 'style'] });
           schedulePreviewFit();
           function findMenuBtn() {
             var exact = document.querySelector('button[data-testid="hatch-chat-switcher-trigger"]');
@@ -1307,7 +1377,11 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(shimScript)
 
         config.defaultWebpagePreferences.preferredContentMode = .mobile
-        // Let WebKit report the actual platform and OS version in its default user agent.
+        // Safari 16.2 compatibility identity for this shell's iOS 16.2 baseline,
+        // not a claim about the installed Safari marketing version. WebKit owns
+        // the device, OS and engine fields; preserve its native Mobile token.
+        let systemApplicationName = config.applicationNameForUserAgent ?? ""
+        config.applicationNameForUserAgent = "Version/16.2 " + systemApplicationName + " Safari/604.1"
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
