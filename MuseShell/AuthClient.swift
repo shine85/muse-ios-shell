@@ -9,7 +9,7 @@ import WebKit
 /// cookie store so the shell opens already signed in.
 @MainActor
 final class AuthClient {
-    static let shared = AuthClient()
+    static let shared = AuthClient(webCookieStore: WKWebsiteDataStore.default().httpCookieStore)
 
     /// Only supplies the configured browser identity. Authentication traffic
     /// uses URLSession so navigation and cross-origin policy cannot interrupt it.
@@ -34,7 +34,7 @@ final class AuthClient {
 
     init(configuration: URLSessionConfiguration = .default,
          cookieStorage: HTTPCookieStorage = .shared,
-         webCookieStore: WKHTTPCookieStore = WKWebsiteDataStore.default().httpCookieStore,
+         webCookieStore: WKHTTPCookieStore,
          userAgentProvider: (() async throws -> String)? = nil,
          baseURL: URL = URL(string: "https://muse.ai")!,
          bootstrapURL: URL = URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!) {
