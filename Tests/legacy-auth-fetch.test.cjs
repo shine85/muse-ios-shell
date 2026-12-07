@@ -68,6 +68,10 @@ async function main() {
     await assert.rejects(reading, e => e.name === 'AbortError');
     assert.equal(cancelled,true,'Cancellation must stop the actual request body stream');
     assert.equal(bridged,before+1,'Body-read cancellation must not send');
+    const afterHeaders = new AbortController();
+    const abortableResponse = await context.fetch(origin+routes[0],{method:'POST',body:'{}',signal:afterHeaders.signal});
+    afterHeaders.abort();
+    await assert.rejects(abortableResponse.text(),e=>e.name==='AbortError','Abort after fetch resolves must reject unread response body');
     console.log('PASS: actual fetch script preserves bytes/Response/clone and only bridges allowed POSTs; cancellation sends nothing');
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 }

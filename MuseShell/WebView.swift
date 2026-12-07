@@ -1499,11 +1499,13 @@ struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if webView === model.webView { authCompatibility?.navigationDidFail() }
             recordNavigationFailure(webView, error: error)
             showError(error)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if webView === model.webView { authCompatibility?.navigationDidFail() }
             recordNavigationFailure(webView, error: error)
             showError(error)
         }

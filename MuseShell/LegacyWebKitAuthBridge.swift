@@ -53,6 +53,10 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         navigationPending = false
     }
 
+    func navigationDidFail() {
+        documentDidCommit()
+    }
+
     static func pageScript(origin: URL) -> String {
         let encodedOrigin = String(data: try! JSONSerialization.data(withJSONObject: origin.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), options: .fragmentsAllowed), encoding: .utf8)!
         let encodedRoutes = String(data: try! JSONSerialization.data(withJSONObject: routes.sorted()), encoding: .utf8)!
@@ -177,10 +181,21 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) { var r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
       }
       function abortError() { return new DOMException('The operation was aborted.', 'AbortError'); }
-      function decorate(response, url) {
+      function decorate(response, url, signal) {
         Object.defineProperties(response, {url:{value:url},type:{value:'basic'},redirected:{value:false}});
         var clone = response.clone.bind(response);
-        Object.defineProperty(response, 'clone', { value:function() { return decorate(clone(), url); } });
+        Object.defineProperty(response, 'clone', { value:function() { return decorate(clone(), url, signal); } });
+        ['arrayBuffer','blob','formData','json','text'].forEach(function(name) {
+          var consume = response[name].bind(response);
+          Object.defineProperty(response,name,{value:function() {
+            if (signal.aborted) return Promise.reject(abortError());
+            return new Promise(function(resolve,reject) {
+              function aborted() { reject(abortError()); }
+              signal.addEventListener('abort',aborted,{once:true});
+              consume().then(function(value) { signal.removeEventListener('abort',aborted); signal.aborted ? reject(abortError()) : resolve(value); },function(error) {signal.removeEventListener('abort',aborted);reject(error);});
+            });
+          }});
+        });
         return response;
       }
       window.fetch = function(input, init) {
@@ -243,7 +258,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
             var decoded = atob(result.body), data = new Uint8Array(decoded.length);
             for (var i = 0; i < decoded.length; i++) data[i] = decoded.charCodeAt(i);
             var empty = [204,205,304].includes(result.status);
-            finish(null, decorate(new Response(empty ? null : data, {status:result.status,statusText:result.statusText,headers:result.headers}), result.url));
+            finish(null, decorate(new Response(empty ? null : data, {status:result.status,statusText:result.statusText,headers:result.headers}), result.url, request.signal));
           }).catch(function() { finish(request.signal.aborted ? abortError() : new TypeError('Authentication compatibility request failed')); });
         });
       };

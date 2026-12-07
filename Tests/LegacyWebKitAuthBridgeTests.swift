@@ -83,6 +83,11 @@ struct LegacyWebKitAuthBridgeTests {
             driver.bridge.cancelForNavigation()
             let cancelled = try await driver.run("return await window.pendingCompatibility;") as? String
             try check(cancelled == "rejected", "A navigation generation change must reject the previous document's request")
+            let pendingBlocked = try await driver.run("try { await fetch('/api/auth/check',{method:'POST',body:'{}'}); return false; } catch (_) { return true; }") as? Bool
+            try check(pendingBlocked == true, "Old document must not submit new requests while navigation is pending")
+            driver.bridge.navigationDidFail()
+            let recovered = try await driver.run("return (await fetch('/api/auth/check',{method:'POST',body:'{}'})).status;") as? Int
+            try check(recovered == 200, "Failed provisional navigation must not permanently disable the surviving document")
             let cookies = await driver.browser.configuration.websiteDataStore.httpCookieStore.allCookies()
             try check(!cookies.contains { $0.name == "fixture_cancel" }, "Cancelled previous-document response must not write cookies")
             print("PASS: real WK/native loopback metadata, Cookie rotation/HttpOnly/deletion/omit, bytes, HTTP errors, redirect rejection, Response clone and pre-cancellation")
