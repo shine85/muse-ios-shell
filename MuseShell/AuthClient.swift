@@ -28,15 +28,20 @@ final class AuthClient {
     private var passwordPublicKey: String?
     private var flowState: String?
 
-    private let baseURL = URL(string: "https://muse.ai")!
+    private let baseURL: URL
+    private let bootstrapURL: URL
 
     init(configuration: URLSessionConfiguration = .default,
          cookieStorage: HTTPCookieStorage = .shared,
          webCookieStore: WKHTTPCookieStore = WKWebsiteDataStore.default().httpCookieStore,
-         userAgentProvider: (() async throws -> String)? = nil) {
+         userAgentProvider: (() async throws -> String)? = nil,
+         baseURL: URL = URL(string: "https://muse.ai")!,
+         bootstrapURL: URL = URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!) {
         self.cookieStorage = cookieStorage
         self.webCookieStore = webCookieStore
         self.userAgentProvider = userAgentProvider
+        self.baseURL = baseURL
+        self.bootstrapURL = bootstrapURL
         let config = configuration.copy() as! URLSessionConfiguration
         config.httpCookieStorage = cookieStorage
         config.httpCookieAcceptPolicy = .always
@@ -276,7 +281,7 @@ final class AuthClient {
     }
 
     private func bootstrap(frlAccessToken: String) async throws -> Int {
-        let url = URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!
+        let url = bootstrapURL
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")

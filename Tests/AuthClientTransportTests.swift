@@ -67,6 +67,7 @@ private final class FixtureURLProtocol: URLProtocol {
     private static let lock = NSLock()
     private static var handler: ((ReceivedRequest) throws -> FixtureResponse)?
     private static var requests: [ReceivedRequest] = []
+    static var allowedLoopbackPorts = Set<Int>()
 
     static func install(_ next: @escaping (ReceivedRequest) throws -> FixtureResponse) {
         lock.lock()
@@ -81,18 +82,23 @@ private final class FixtureURLProtocol: URLProtocol {
         return requests
     }
 
-    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canInit(with request: URLRequest) -> Bool {
+        !(request.url?.host == "127.0.0.1" && allowedLoopbackPorts.contains(request.url?.port ?? 0))
+    }
+    static func reply(to request: URLRequest) throws -> FixtureResponse {
+        let entry = try ReceivedRequest.capture(request)
+        lock.lock()
+        requests.append(entry)
+        let next = handler
+        lock.unlock()
+        guard let next else { throw CheckFailure(message: "No HTTP fixture installed; network is blocked") }
+        return try next(entry)
+    }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
         do {
-            let entry = try ReceivedRequest.capture(request)
-            Self.lock.lock()
-            Self.requests.append(entry)
-            let handler = Self.handler
-            Self.lock.unlock()
-            guard let handler else { throw CheckFailure(message: "No HTTP fixture installed; network is blocked") }
-            let reply = try handler(entry)
+            let reply = try Self.reply(to: request)
             guard let url = reply.url ?? request.url,
                   let response = HTTPURLResponse(url: url, statusCode: reply.status,
                                                  httpVersion: "HTTP/1.1", headerFields: reply.headers) else {
@@ -114,8 +120,22 @@ private struct Harness {
     let client: AuthClient
     let cookies: HTTPCookieStorage
     let webData: WKWebsiteDataStore
+    let loopbackServers: [LoopbackHTTPServer]
+    let cookieDomain: String
 
-    init() throws {
+    init(loopback: Bool = false) throws {
+        var servers: [LoopbackHTTPServer] = []
+        if loopback {
+            for _ in 0..<2 {
+                servers.append(try LoopbackHTTPServer { request in
+                    let response = try FixtureURLProtocol.reply(to: request)
+                    return (response.status, response.headers, response.body)
+                })
+            }
+        }
+        loopbackServers = servers
+        FixtureURLProtocol.allowedLoopbackPorts = Set(servers.compactMap { $0.url.port })
+        cookieDomain = loopback ? "127.0.0.1" : "muse.ai"
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [FixtureURLProtocol.self]
         configuration.timeoutIntervalForRequest = 5
@@ -128,13 +148,15 @@ private struct Harness {
         webData = WKWebsiteDataStore.nonPersistent()
         client = AuthClient(configuration: configuration, cookieStorage: cookies,
                             webCookieStore: webData.httpCookieStore,
-                            userAgentProvider: { "MuseShellTransportFixture/1.0" })
+                            userAgentProvider: { "MuseShellTransportFixture/1.0" },
+                            baseURL: servers.first?.url ?? URL(string: "https://muse.ai")!,
+                            bootstrapURL: servers.last?.url.appendingPathComponent("hatch/session/bootstrap/") ?? URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!)
     }
 
-    func cookie(_ name: String, value: String, domain: String = "muse.ai") throws -> HTTPCookie {
-        guard let cookie = HTTPCookie(properties: [
-            .name: name, .value: value, .domain: domain, .path: "/", .secure: "TRUE"
-        ]) else { throw CheckFailure(message: "Invalid local cookie fixture") }
+    func cookie(_ name: String, value: String) throws -> HTTPCookie {
+        var properties: [HTTPCookiePropertyKey: Any] = [.name: name, .value: value, .domain: cookieDomain, .path: "/"]
+        if cookieDomain != "127.0.0.1" { properties[.secure] = "TRUE" }
+        guard let cookie = HTTPCookie(properties: properties) else { throw CheckFailure(message: "Invalid local cookie fixture") }
         return cookie
     }
 }
@@ -178,27 +200,27 @@ struct AuthClientTransportTests {
     @MainActor
     private static func otpFlow() async throws {
         FixtureURLProtocol.install { request in
-            switch (request.host, request.path, request.method) {
-            case ("muse.ai", "/", "GET"):
+            switch (request.path, request.method) {
+            case ("/", "GET"):
                 return FixtureResponse(200, json: "{}")
-            case ("muse.ai", "/api/auth/native/restart", "POST"):
+            case ("/api/auth/native/restart", "POST"):
                 return FixtureResponse(201, json: #"{"csrf_token":"fixture-csrf","flow_state":"existing"}"#,
-                                       headers: ["Set-Cookie": "fixture_flow=restart-cookie; Domain=muse.ai; Path=/; Secure; HttpOnly"])
-            case ("muse.ai", "/api/auth/native/send-otp", "POST"):
+                                       headers: ["Set-Cookie": "fixture_flow=restart-cookie; Path=/; HttpOnly"])
+            case ("/api/auth/native/send-otp", "POST"):
                 return FixtureResponse(200, json: #"{"flow":"login","password_login_available":true,"has_muse_account":true}"#)
-            case ("muse.ai", "/api/auth/native/confirm-otp", "POST"):
+            case ("/api/auth/native/confirm-otp", "POST"):
                 return FixtureResponse(200, json: #"{"auth_meta_session":{"frl_access_token":"fixture+/="}}"#)
-            case ("auth.meta.com", "/hatch/session/bootstrap/", "POST"):
+            case ("/hatch/session/bootstrap/", "POST"):
                 // No Access-Control-Allow-Origin / credentials headers: native transport must succeed.
                 return FixtureResponse(200, json: "{}",
-                                       headers: ["Set-Cookie": "fixture_meta=bootstrap-cookie; Domain=auth.meta.com; Path=/; Secure; HttpOnly"])
-            case ("muse.ai", "/api/session", "GET"):
+                                       headers: ["Set-Cookie": "fixture_meta=bootstrap-cookie; Path=/; HttpOnly"])
+            case ("/api/session", "GET"):
                 return FixtureResponse(200, json: "{}")
             default:
                 throw CheckFailure(message: "Unexpected HTTP request in OTP flow; no network fallback")
             }
         }
-        let harness = try Harness()
+        let harness = try Harness(loopback: true)
         let browserCookie = try harness.cookie("fixture_browser", value: "browser-cookie")
         await harness.webData.httpCookieStore.setCookie(browserCookie)
         let sent = try await harness.client.requestCode(identifier: "fixture@example.invalid")
@@ -520,30 +542,30 @@ struct AuthClientTransportTests {
     @MainActor
     private static func twoFactorFlow() async throws {
         FixtureURLProtocol.install { request in
-            switch (request.host, request.path) {
-            case ("muse.ai", "/"):
+            switch request.path {
+            case "/":
                 return FixtureResponse(200, json: "{}")
-            case ("muse.ai", "/api/auth/native/restart"):
+            case "/api/auth/native/restart":
                 return FixtureResponse(201, json: #"{"csrf_token":"fixture-2fa-csrf","flow_state":"existing"}"#,
-                                       headers: ["Set-Cookie": "fixture_flow=before-2fa; Domain=muse.ai; Path=/; Secure; HttpOnly"])
-            case ("muse.ai", "/api/auth/native/send-otp"):
+                                       headers: ["Set-Cookie": "fixture_flow=before-2fa; Path=/; HttpOnly"])
+            case "/api/auth/native/send-otp":
                 return FixtureResponse(200, json: #"{"flow":"login","has_muse_account":true}"#)
-            case ("muse.ai", "/api/auth/native/confirm-otp"):
+            case "/api/auth/native/confirm-otp":
                 return FixtureResponse(200, json: #"{"registration_state":"two_factor_required","two_factor_methods":[{"method_type":"TOTP","method_id":"fixture-method"}]}"#,
-                                       headers: ["Set-Cookie": "fixture_flow=after-2fa-challenge; Domain=muse.ai; Path=/; Secure; HttpOnly"])
-            case ("muse.ai", "/api/auth/native/two-factor"):
+                                       headers: ["Set-Cookie": "fixture_flow=after-2fa-challenge; Path=/; HttpOnly"])
+            case "/api/auth/native/two-factor":
                 return FixtureResponse(200, json: #"{"auth_meta_session":{"frl_access_token":"fixture-2fa-token"}}"#)
-            case ("auth.meta.com", "/hatch/session/bootstrap/"), ("muse.ai", "/api/session"):
+            case "/hatch/session/bootstrap/", "/api/session":
                 return FixtureResponse(200, json: "{}")
             default:
                 throw CheckFailure(message: "Unexpected request in 2FA flow")
             }
         }
-        let harness = try Harness()
+        let harness = try Harness(loopback: true)
         _ = try await harness.client.requestCode(identifier: "fixture@example.invalid")
         let outcome = try await harness.client.verifyCode(identifier: "fixture@example.invalid", code: "123456")
         guard case .twoFactorRequired = outcome else { throw CheckFailure(message: "2FA must be requested before completion") }
-        try check(!FixtureURLProtocol.received().contains { $0.host == "auth.meta.com" }, "2FA must complete before bootstrap")
+        try check(!FixtureURLProtocol.received().contains { $0.path == "/hatch/session/bootstrap/" }, "2FA must complete before bootstrap")
         let afterChallenge = await harness.webData.httpCookieStore.allCookies()
         try check(afterChallenge.contains { $0.name == "fixture_flow" && $0.value == "after-2fa-challenge" },
                   "The two-factor-required response must sync its rotated cookie into WebKit")

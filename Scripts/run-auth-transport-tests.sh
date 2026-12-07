@@ -19,6 +19,7 @@ xcrun --sdk macosx swiftc \
   -framework CryptoKit \
   "$repo_root/MuseShell/AuthClient.swift" \
   "$repo_root/MuseShell/PwdBrowser.swift" \
+  "$repo_root/Tests/LoopbackHTTPServer.swift" \
   "$repo_root/Tests/AuthClientTransportTests.swift" \
   -o "$output/AuthClientTransportTests"
 
