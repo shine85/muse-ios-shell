@@ -13,5 +13,5 @@ DerivedData/
 .build/
 Pods/
 
-# Task-local temporary files and Playwright output
+# Task-local investigation outputs
 tmp/

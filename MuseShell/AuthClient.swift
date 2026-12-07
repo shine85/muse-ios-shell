@@ -7,20 +7,11 @@ import WebKit
 ///   -> POST /api/auth/native/confirm-otp -> POST auth.meta.com/hatch/session/bootstrap/
 /// Session cookies collected along the way are copied into the WKWebView
 /// cookie store so the shell opens already signed in.
-@MainActor
 final class AuthClient {
-    static let shared = AuthClient(webCookieStore: WKWebsiteDataStore.default().httpCookieStore)
-
-    /// Only supplies the configured browser identity. Authentication traffic
-    /// uses URLSession so navigation and cross-origin policy cannot interrupt it.
-    weak var webView: WKWebView?
+    static let shared = AuthClient()
 
     private let session: URLSession
-    private let cookieStorage: HTTPCookieStorage
-    private let webCookieStore: WKHTTPCookieStore
-    private let userAgentProvider: (() async throws -> String)?
-    private var cachedUserAgent: String?
-
+    private let cookieStorage = HTTPCookieStorage.shared
     private var csrfToken: String?
     private var waterfallId = UUID().uuidString.lowercased()
     private var twoFactorMethodId: String?
@@ -29,21 +20,11 @@ final class AuthClient {
     private var passwordPublicKey: String?
     private var flowState: String?
 
-    private let baseURL: URL
-    private let bootstrapURL: URL
+    private let baseURL = URL(string: "https://muse.ai")!
+    private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
-    init(configuration: URLSessionConfiguration = .default,
-         cookieStorage: HTTPCookieStorage = .shared,
-         webCookieStore: WKHTTPCookieStore,
-         userAgentProvider: (() async throws -> String)? = nil,
-         baseURL: URL = URL(string: "https://muse.ai")!,
-         bootstrapURL: URL = URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!) {
-        self.cookieStorage = cookieStorage
-        self.webCookieStore = webCookieStore
-        self.userAgentProvider = userAgentProvider
-        self.baseURL = baseURL
-        self.bootstrapURL = bootstrapURL
-        let config = configuration.copy() as! URLSessionConfiguration
+    private init() {
+        let config = URLSessionConfiguration.default
         config.httpCookieStorage = cookieStorage
         config.httpCookieAcceptPolicy = .always
         config.httpShouldSetCookies = true
@@ -52,18 +33,8 @@ final class AuthClient {
 
     enum AuthError: Error, LocalizedError {
         case message(String)
-        case httpFailure(message: String, diagnostic: String?)
         var errorDescription: String? {
-            switch self {
-            case .message(let text): return text
-            case .httpFailure(let message, _): return message
-            }
-        }
-        var diagnostic: String? {
-            switch self {
-            case .message: return nil
-            case .httpFailure(_, let diagnostic): return diagnostic
-            }
+            switch self { case .message(let text): return text }
         }
     }
 
@@ -82,7 +53,9 @@ final class AuthClient {
 
     /// Step 1: bootstrap cookies + CSRF, then ask the server to send a code.
     func requestCode(identifier: String) async throws -> SendOTPResult {
-        // Reuse the shell's cookies, then bootstrap the native auth session.
+        // The web view has already loaded muse.ai and passed the aymh
+        // anti-bot gateway; reuse its cookies so native calls look like
+        // they come from the same browser session.
         await syncCookiesFromWebView()
         try await get(baseURL.appendingPathComponent("/"))
         try await restart()
@@ -95,6 +68,7 @@ final class AuthClient {
     /// sync cookies into the web view. Returns a diagnostic summary
     /// (response keys and cookie names only, never values).
     func verifyCode(identifier: String, code: String) async throws -> VerifyOutcome {
+        await syncCookiesFromWebView()
         let json = try await confirmOTP(code: code)
         return try await handleAuthResponse(json, step: "confirm-otp")
     }
@@ -137,7 +111,6 @@ final class AuthClient {
             let methods = Self.describe(json["two_factor_methods"])
             notes.append("two_factor_methods=\(methods)")
             notes.append("two_factor_required=\(Self.describe(json["two_factor_required"]))")
-            await syncCookiesToWebView()
             return .twoFactorRequired(methods: methods, diagnostic: notes.joined(separator: "\n"))
         }
         let diagnostic = try await finishLogin(from: json, notes: &notes)
@@ -148,8 +121,8 @@ final class AuthClient {
     /// Body shape from a working open-source implementation (Code-Hex/MuseKnock):
     /// {code, method_id, remember_device: false, security_key_related_origins: true}
     func verifyTwoFactor(code: String) async throws -> String {
+        await syncCookiesFromWebView()
         var notes: [String] = []
-        var lastFailureDiagnostic: String?
         let path = "/api/auth/native/two-factor"
         let methodId = twoFactorMethodId ?? ""
         let bodies: [[String: Any]] = [
@@ -168,14 +141,14 @@ final class AuthClient {
                 }
                 return try await finishLogin(from: json, notes: &notes)
             } catch let error as AuthError {
-                lastFailureDiagnostic = error.diagnostic
                 notes.append("[\(label)]: \(error.localizedDescription)")
-                if !error.localizedDescription.contains("Enter your security code") {
-                    throw AuthError.httpFailure(message: notes.joined(separator: "\n"), diagnostic: error.diagnostic)
+                if case .message(let text) = error,
+                   !text.contains("Enter your security code") {
+                    throw AuthError.message(notes.joined(separator: "\n"))
                 }
             }
         }
-        throw AuthError.httpFailure(message: notes.joined(separator: "\n"), diagnostic: lastFailureDiagnostic)
+        throw AuthError.message(notes.joined(separator: "\n"))
     }
 
     private func finishLogin(from json: [String: Any], notes: inout [String]) async throws -> String {
@@ -189,15 +162,10 @@ final class AuthClient {
         } else if (json["registration_state"] as? String) == "completion_required" {
             throw AuthError.message("服务器返回注册补全流程，这个账号可能还没完成 Muse 注册")
         }
-        let (sessionData, sessionHTTP) = try await get(baseURL.appendingPathComponent("/api/session"))
-        guard sessionHTTP.statusCode == 200 else {
-            throw Self.httpError(step: "session", response: sessionHTTP, data: sessionData,
-                                 requestedURL: baseURL.appendingPathComponent("/api/session"))
-        }
         await syncCookiesToWebView()
-        let cookies = await webCookieStore.allCookies()
-        let names = cookies.map { $0.name }.sorted()
+        let names = (cookieStorage.cookies ?? []).map { $0.name }.sorted()
         notes.append("Cookie: \(names.joined(separator: ","))")
+        let (_, sessionHTTP) = try await get(baseURL.appendingPathComponent("/api/session"))
         notes.append("/api/session HTTP \(sessionHTTP.statusCode)")
         return notes.joined(separator: "\n")
     }
@@ -214,17 +182,19 @@ final class AuthClient {
         return String(describing: value)
     }
 
+    /// Copy every cookie from the URLSession storage into the web view store.
     func syncCookiesToWebView() async {
+        let store = WKWebsiteDataStore.default().httpCookieStore
         for cookie in cookieStorage.cookies ?? [] {
-            await webCookieStore.setCookie(cookie)
+            await store.setCookie(cookie)
         }
     }
 
+    /// Copy the web view's cookies into the URLSession storage.
     func syncCookiesFromWebView() async {
-        // Import only when starting a new login flow. During authentication,
-        // URLSession owns server-rotated cookies; stale page cookies must not
-        // overwrite them before OTP or two-factor confirmation.
-        for cookie in await webCookieStore.allCookies() {
+        let store = WKWebsiteDataStore.default().httpCookieStore
+        let cookies = await store.allCookies()
+        for cookie in cookies {
             cookieStorage.setCookie(cookie)
         }
     }
@@ -271,7 +241,7 @@ final class AuthClient {
                                       includeCSRF: true)
         } catch let error as AuthError {
             // CSRF self-heal: restart once and retry (documented behavior).
-            if error.localizedDescription.contains("csrfFailed") {
+            if case .message(let text) = error, text.contains("csrfFailed") {
                 try await restart()
                 return try await postJSON(path: "/api/auth/native/confirm-otp",
                                           body: body,
@@ -282,43 +252,26 @@ final class AuthClient {
     }
 
     private func bootstrap(frlAccessToken: String) async throws -> Int {
-        let url = bootstrapURL
+        let url = URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         let encoded = frlAccessToken.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? frlAccessToken
         request.httpBody = "frl_access_token=\(encoded)".data(using: .utf8)
-        let (data, response) = try await perform(request)
-        guard (200..<300).contains(response.statusCode) else {
-            throw Self.httpError(step: "bootstrap", response: response, data: data, requestedURL: url)
-        }
-        return response.statusCode
+        let (_, response) = try await session.data(for: request) // redirects followed; cookies stored
+        return (response as? HTTPURLResponse)?.statusCode ?? -1
     }
 
-    // MARK: - Native HTTP transport
+    // MARK: - HTTP helpers
 
-    private func userAgent() async throws -> String {
-        if let cachedUserAgent { return cachedUserAgent }
-        let value: String
-        if let userAgentProvider {
-            value = try await userAgentProvider()
-        } else {
-            guard let webView else { throw AuthError.message("网页还没加载，无法读取浏览器标识") }
-            guard let identity = try await webView.evaluateJavaScript("navigator.userAgent") as? String else {
-                throw AuthError.message("无法读取浏览器标识，请刷新页面后重试")
-            }
-            value = identity
-        }
-        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw AuthError.message("浏览器标识为空，请刷新页面后重试")
-        }
-        cachedUserAgent = value
-        return value
-    }
-
-    private func perform(_ originalRequest: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        var request = originalRequest
-        request.setValue(try await userAgent(), forHTTPHeaderField: "User-Agent")
+    @discardableResult
+    private func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
+        var request = URLRequest(url: url)
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
+        request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        request.setValue("1", forHTTPHeaderField: "Upgrade-Insecure-Requests")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw AuthError.message("响应异常")
@@ -326,77 +279,11 @@ final class AuthClient {
         return (data, http)
     }
 
-    @discardableResult
-    private func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
-        var request = URLRequest(url: url)
-        request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
-        request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
-        request.setValue("1", forHTTPHeaderField: "Upgrade-Insecure-Requests")
-        let (data, response) = try await perform(request)
-        guard (200..<300).contains(response.statusCode) else {
-            throw Self.httpError(step: url.path == "/api/session" ? "session" : "initialization",
-                                 response: response, data: data, requestedURL: url)
-        }
-        return (data, response)
-    }
-
-    private static func httpError(step: String, response: HTTPURLResponse, data: Data, requestedURL: URL) -> AuthError {
-        .httpFailure(message: "[\(step)] HTTP \(response.statusCode)",
-                     diagnostic: responseDiagnostic(response, data: data, requestedURL: requestedURL))
-    }
-
-    private static func responseDiagnostic(_ response: HTTPURLResponse, data: Data, requestedURL: URL) -> String {
-        let url = response.url
-        let allowedPaths = ["/", "/login", "/aymh/", "/aymh/redirect-cycle", "/hatch/session/bootstrap/",
-                            "/api/auth/native/restart", "/api/auth/native/start", "/api/auth/native/send-otp",
-                            "/api/auth/native/confirm-otp", "/api/auth/native/confirm-password", "/api/auth/native/two-factor"]
-        var safeURL = "<unavailable>"
-        if let url, let scheme = url.scheme, ["http", "https"].contains(scheme), let host = url.host {
-            let port = url.port.map { ":\($0)" } ?? ""
-            safeURL = "\(scheme)://\(host)\(port)" + (allowedPaths.contains(url.path) ? url.path : "/<redacted>")
-        }
-        var lines = ["transport=URLSession", "responseURL=\(safeURL)", "status=\(response.statusCode)",
-                     "redirected=\(url != nil && url != requestedURL)"]
-        let rawContentType = response.value(forHTTPHeaderField: "Content-Type") ?? ""
-        let contentType = rawContentType.components(separatedBy: ";")[0]
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let knownMediaTypes = ["application/json", "application/problem+json", "text/html", "text/plain"]
-        lines.append("contentType=" + (knownMediaTypes.contains(contentType) ? contentType : contentType.isEmpty ? "missing" : "other"))
-        let text = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-        var format = text.isEmpty ? "empty" : text.hasPrefix("<") ? "html" : "text"
-        if let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) {
-            format = "json"
-            if let problem = parsed as? [String: Any], let type = problem["type"] as? String {
-                let types = ["checkpointRequired", "csrfFailed", "authFlowExpired", "session_invalid",
-                             "regionNotSupported", "tooManyAttempts", "invalidRequest", "authenticationFailed", "registrationBlocked"]
-                lines.append("problemType=" + (types.contains(type) ? type : "unrecognized"))
-            }
-        }
-        lines.append("responseFormat=\(format)")
-        if response.value(forHTTPHeaderField: "cf-mitigated") == "challenge" {
-            lines.append("cfMitigated=challenge")
-        }
-        let traceHeaders = [
-            ("x-request-id", "(?i)^(?:[0-9a-f]{16,64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"),
-            ("x-correlation-id", "(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"),
-            ("traceparent", "(?i)^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$"),
-            ("cf-ray", "^[0-9a-f]{16,32}-[A-Z]{3}$")
-        ]
-        for (name, pattern) in traceHeaders {
-            if let value = response.value(forHTTPHeaderField: name),
-               let match = value.range(of: pattern, options: .regularExpression),
-               match.lowerBound == value.startIndex, match.upperBound == value.endIndex {
-                lines.append("\(name)=\(value)")
-            }
-        }
-        return lines.joined(separator: "\n")
-    }
-
     private func postJSON(path: String, body: [String: Any], includeCSRF: Bool) async throws -> [String: Any] {
-        let url = baseURL.appendingPathComponent(path)
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: baseURL.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")
@@ -410,26 +297,24 @@ final class AuthClient {
             request.setValue(csrfToken, forHTTPHeaderField: "X-Hatch-CSRF-Token")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await perform(request)
-        let status = response.statusCode
-        let text = String(decoding: data, as: UTF8.self)
-        let diagnostic = (200..<300).contains(status) ? nil : Self.responseDiagnostic(response, data: data, requestedURL: url)
+
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw AuthError.message("响应异常")
+        }
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
-        guard (200..<300).contains(status) else {
+        guard (200..<300).contains(http.statusCode) else {
             let step = path.split(separator: "/").last.map(String.init) ?? path
-            if path == "/api/auth/native/restart", status == 403 {
-                throw AuthError.httpFailure(message: "[restart] HTTP 403：身份验证初始化被拒绝", diagnostic: diagnostic)
-            }
-            let type = (json["type"] as? String) ?? "HTTP \(status)"
+            let type = (json["type"] as? String) ?? "HTTP \(http.statusCode)"
             let detail = (json["detail"] as? String) ?? ""
             var excerpt = ""
-            if detail.isEmpty {
+            if detail.isEmpty, let text = String(data: data, encoding: .utf8) {
                 let stripped = text.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
                     .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
                 excerpt = String(stripped.prefix(120))
             }
             let tail = detail.isEmpty ? excerpt : detail
-            throw AuthError.httpFailure(message: tail.isEmpty ? "[\(step)] \(type)" : "[\(step)] \(type)：\(tail)", diagnostic: diagnostic)
+            throw AuthError.message(tail.isEmpty ? "[\(step)] \(type)" : "[\(step)] \(type)：\(tail)")
         }
         return json
     }

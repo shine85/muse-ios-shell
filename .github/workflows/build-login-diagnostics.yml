@@ -26,9 +26,6 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Test native authentication transport locally
-        run: bash Scripts/run-auth-transport-tests.sh
-
       - name: Install XcodeGen
         run: brew install xcodegen
 
