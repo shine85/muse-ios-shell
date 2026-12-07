@@ -186,13 +186,42 @@ struct PostLoginHandoffTests {
         let handoff = BrowserLoginHandoff(webView: browser.webView, origin: fixture.origin,
                                          bootstrapURL: fixture.bootstrapURL)
         browser.handoff = handoff
-        try await handoff.submit(token: fixture.token, returnTo: "/")
+        var submission: Task<Void, Error>?
+        var cancelledAfterDispatch = false
+        browser.onNavigation = { request in
+            if request.httpMethod == "POST", request.url == fixture.bootstrapURL {
+                cancelledAfterDispatch = true
+                submission?.cancel()
+            }
+        }
+        let firstSubmission = Task { @MainActor in
+            try await handoff.submit(token: fixture.token, returnTo: "/")
+        }
+        submission = firstSubmission
+        try await firstSubmission.value
         try await browser.waitForPath("/")
+        browser.onNavigation = nil
+        try check(cancelledAfterDispatch && firstSubmission.isCancelled,
+                  "Cancellation fixture must run after the real form navigation was dispatched")
         let cleared = try await browser.evaluate(
             "sessionStorage.getItem('auth_meta_post_login_return_to') === null") as? Bool
         try check(cleared == true, "Returning to root must remove stale return storage")
         try check(fixture.bootstrap.received.filter { $0.httpMethod == "POST" }.count == 1,
-                  "An old attempted marker must not permanently block a fresh native attempt")
+                  "Cancelling after dispatch must neither stop nor duplicate the original bootstrap")
+        try await browser.load(fixture.origin.appendingPathComponent("login"))
+        let retry = BrowserLoginHandoff(webView: browser.webView, origin: fixture.origin,
+                                       bootstrapURL: fixture.bootstrapURL)
+        browser.handoff = retry
+        try await retry.submit(token: fixture.retryToken, returnTo: "/returned?retry=1")
+        try await browser.waitForPath("/returned")
+        try check(browser.webView.url?.query == "retry=1", "A fresh handoff must use the new return path")
+        let posts = fixture.bootstrap.received.filter { $0.httpMethod == "POST" }
+        try check(posts.count == 2,
+                  "A later fresh token must be allowed to POST to the same bootstrap URL exactly once")
+        let retryBody = String(data: posts[1].httpBody ?? Data(), encoding: .utf8) ?? ""
+        let retryValue = String(retryBody.dropFirst("frl_access_token=".count))
+            .replacingOccurrences(of: "+", with: " ").removingPercentEncoding
+        try check(retryValue == fixture.retryToken, "The second POST must contain the fresh token, not a replay")
     }
 
     // An old WK cookie imported between native steps, a native bootstrap/probe,
@@ -261,6 +290,7 @@ struct PostLoginHandoffTests {
 private final class BrowserDriver: NSObject, WKNavigationDelegate {
     let webView: WKWebView
     var handoff: BrowserLoginHandoff?
+    var onNavigation: ((URLRequest) -> Void)?
     private var finishedPaths: [String] = []
     private var failure: Error?
 
@@ -300,6 +330,7 @@ private final class BrowserDriver: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        onNavigation?(navigationAction.request)
         handoff?.observeNavigation(in: webView, request: navigationAction.request,
                                    isMainFrame: navigationAction.targetFrame?.isMainFrame == true)
         decisionHandler(.allow)
@@ -331,6 +362,7 @@ private final class BrowserFixture {
     let app: LoopbackHTTPServer
     let bootstrap: LoopbackHTTPServer
     let token: String
+    let retryToken: String
     let nativeCookieName: String
     var origin: URL { URL(string: String(app.url.absoluteString.dropLast()))! }
     var bootstrapURL: URL { bootstrap.url.appendingPathComponent("hatch/session/bootstrap/") }
@@ -340,7 +372,9 @@ private final class BrowserFixture {
         let nativeCookieName = "fixture_native_" + UUID().uuidString.replacingOccurrences(of: "-", with: "")
         self.nativeCookieName = nativeCookieName
         let token = "fixture+/=&'\"<>雪"
+        let retryToken = "fixture-next+/=&'\"<>雪"
         self.token = token
+        self.retryToken = retryToken
         let appServer = try LoopbackHTTPServer { request in
             let path = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!.path
             if let nativeFlow, path.hasPrefix("/api/auth/native/") {
@@ -425,7 +459,7 @@ private final class BrowserFixture {
                 let value = pair.count > 1 ? String(pair[1]).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? "" : ""
                 return (key, value)
             }
-            try check(fields.count == 1 && fields[0].0 == "frl_access_token" && fields[0].1 == token,
+            try check(fields.count == 1 && fields[0].0 == "frl_access_token" && [token, retryToken].contains(fields[0].1),
                       "Bootstrap must receive only the unmodified token as a form field")
             if nativeFlow != nil {
                 try check((request.value(forHTTPHeaderField: "Cookie") ?? "").contains("\(nativeCookieName)=final-native"),
