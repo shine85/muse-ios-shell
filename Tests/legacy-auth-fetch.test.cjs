@@ -1,0 +1,62 @@
+// Executes the injected script and a real loopback HTTP endpoint. Swift tests
+// separately exercise the actual WebKit message boundary and Cookie store.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const vm = require('node:vm');
+const path = require('node:path');
+const sourcePath = path.join(__dirname, '../MuseShell/LegacyWebKitAuthBridge.swift');
+const routes = ['/api/auth/native/restart','/api/auth/native/start','/api/auth/native/send-otp','/api/auth/native/confirm-otp','/api/auth/native/confirm-password','/api/auth/native/two-factor','/api/hatch/token','/api/auth/check','/api/auth/save-account','/api/hatch/stateful-sharing'];
+async function main() {
+  const received = [];
+  const server = http.createServer(async (req, res) => {
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
+    const body = Buffer.concat(chunks); received.push({ path: req.url, body });
+    const allowed = req.headers['sec-fetch-site'] === 'same-origin' && req.headers['sec-fetch-dest'] === 'empty';
+    res.writeHead(allowed ? 201 : 403, { 'content-type': 'application/json', 'x-fixture': 'kept' });
+    res.end(JSON.stringify(allowed ? { ok: true, bytes: body.toString() } : { error: 'Forbidden' }));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  let bridged = 0;
+  const tasks = new Map();
+  const context = { Request, Response, Headers, URL, AbortController, DOMException, Uint8Array, btoa, atob, setTimeout, clearTimeout, location: new URL(origin + '/'), fetch,
+    webkit: { messageHandlers: { shellAuthFetch: { postMessage: async message => {
+      if (message.action === 'cancel') { tasks.get(message.id)?.abort(); return null; }
+      bridged++; const controller = new AbortController(); tasks.set(message.id, controller);
+      try {
+        const response = await fetch(message.url, { method: 'POST', headers: { ...message.headers, 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Site': 'same-origin' }, body: Buffer.from(message.body, 'base64'), signal: controller.signal, redirect: 'manual' });
+        return { status: response.status, statusText: response.statusText, url: message.url, headers: [...response.headers], body: Buffer.from(await response.arrayBuffer()).toString('base64') };
+      } finally { tasks.delete(message.id); }
+    } } } } };
+  context.window = context; context.top = context;
+  vm.createContext(context);
+  if (fs.existsSync(sourcePath)) {
+    const source = fs.readFileSync(sourcePath, 'utf8');
+    const start = 'static let fetchScript = #"""' + String.fromCharCode(10);
+    const script = source.split(start)[1]?.split('"""#')[0];
+    assert.ok(script, 'Production fetch script must be available');
+    vm.runInContext(script.replace('__LEGACY_AUTH_ORIGIN__', JSON.stringify(origin)).replace('__LEGACY_AUTH_ROUTES__', JSON.stringify(routes)), context);
+  }
+  try {
+    const raw = '{"sample":"字节+/="}';
+    const result = await context.fetch(origin + routes[0], { method: 'POST', body: raw, headers: { 'Content-Type': 'application/json' } });
+    assert.equal(result.status, 201, 'Legacy official authentication must pass the metadata check');
+    assert.equal(result.url, origin + routes[0]); assert.equal(result.type, 'basic'); assert.equal(result.redirected, false);
+    assert.equal(result.headers.get('x-fixture'), 'kept');
+    const clone = result.clone(); assert.equal(clone.url, result.url); assert.equal(clone.type, 'basic');
+    assert.deepEqual(await result.json(), { ok: true, bytes: raw }); assert.equal(result.bodyUsed, true);
+    assert.equal((await clone.json()).bytes, raw); assert.equal(received[0].body.toString(), raw);
+    const before = bridged;
+    await context.fetch(origin + '/api/unrelated', { method: 'POST', body: '{}' });
+    await context.fetch(origin + routes[0]);
+    assert.equal(bridged, before, 'Other methods/routes must keep original transport');
+    const request = new Request(origin + routes[6], { method: 'POST', body: 'token-byte-fixture' });
+    assert.equal((await context.fetch(request)).status, 201);
+    const abort = new AbortController(); abort.abort();
+    await assert.rejects(context.fetch(origin + routes[0], { method: 'POST', body: '{}', signal: abort.signal }), e => e.name === 'AbortError');
+    assert.equal(bridged, before + 1, 'Pre-cancel must not send');
+    console.log('PASS: actual fetch script preserves bytes/Response/clone and only bridges allowed POSTs; cancellation sends nothing');
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

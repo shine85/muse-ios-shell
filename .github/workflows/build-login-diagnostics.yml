@@ -27,6 +27,12 @@ jobs:
           xcodebuild -version
           swift --version
 
+      - name: Verify legacy authentication fetch contracts
+        run: node Tests/legacy-auth-fetch.test.cjs
+
+      - name: Verify legacy authentication bridge in WebKit
+        run: bash Scripts/run-legacy-auth-bridge-tests.sh
+
       - name: Reproduce legacy post-login defect
         run: bash Scripts/run-postlogin-tests.sh --legacy --expect-failure
 

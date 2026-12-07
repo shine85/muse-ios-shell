@@ -1,0 +1,226 @@
+import Foundation
+import WebKit
+
+/// iOS 16.0–16.3 compatibility for the fixed same-origin authentication routes.
+/// Disable by adding LEGACY_AUTH_FETCH_DISABLED to Swift compilation conditions.
+/// No Cookie/body/token or remote error text is sent to diagnostics or disk.
+@MainActor
+final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
+    static let handlerName = "shellAuthFetch"
+    static let origin = URL(string: "https://muse.ai")!
+    static let routes: Set<String> = [
+        "/api/auth/native/restart", "/api/auth/native/start",
+        "/api/auth/native/send-otp", "/api/auth/native/confirm-otp",
+        "/api/auth/native/confirm-password", "/api/auth/native/two-factor",
+        "/api/hatch/token", "/api/auth/check", "/api/auth/save-account",
+        "/api/hatch/stateful-sharing"
+    ]
+    static var isNeeded: Bool {
+        #if os(iOS) && !LEGACY_AUTH_FETCH_DISABLED
+        if #available(iOS 16.4, *) { return false }
+        return true
+        #else
+        return false
+        #endif
+    }
+    private weak var webView: WKWebView?
+    private var generation = UUID()
+    private var jobs: [String: Task<Void, Never>] = [:]
+    private let userAgent: String
+    private let timeout: TimeInterval = 30
+    private static let requestLimit = 256 * 1024
+    private static let responseLimit = 1024 * 1024
+    private static let headerNames: Set<String> = [
+        "accept", "accept-language", "content-type", "cache-control", "pragma",
+        "x-hatch-csrf-token", "x-hatch-waterfall-id", "x-hatch-caa-reg-entry-point",
+        "x-hatch-activation-source", "x-hatch-auth-check-id", "x-hatch-session-refreshed"
+    ]
+
+    init(userAgent: String) { self.userAgent = userAgent }
+
+    func attach(to webView: WKWebView) { self.webView = webView }
+
+    func cancelForNavigation() {
+        generation = UUID()
+        for task in jobs.values { task.cancel() }
+        jobs.removeAll()
+    }
+
+    static func pageScript(origin: URL = origin) -> String {
+        let encodedOrigin = String(data: try! JSONSerialization.data(withJSONObject: origin.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), options: .fragmentsAllowed), encoding: .utf8)!
+        let encodedRoutes = String(data: try! JSONSerialization.data(withJSONObject: routes.sorted()), encoding: .utf8)!
+        return fetchScript.replacingOccurrences(of: "__LEGACY_AUTH_ORIGIN__", with: encodedOrigin)
+            .replacingOccurrences(of: "__LEGACY_AUTH_ROUTES__", with: encodedRoutes)
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        let securityOrigin = message.frameInfo.securityOrigin
+        guard let webView, message.webView === webView, message.frameInfo.isMainFrame,
+              Self.sameOrigin(webView.url), securityOrigin.protocol == "https",
+              securityOrigin.host == "muse.ai", [0, 443].contains(securityOrigin.port),
+              let body = message.body as? [String: Any], let id = body["id"] as? String,
+              UUID(uuidString: id) != nil else {
+            replyHandler(nil, "Authentication compatibility request rejected"); return
+        }
+        if body["action"] as? String == "cancel" {
+            jobs[id]?.cancel(); replyHandler(NSNull(), nil); return
+        }
+        guard body["action"] as? String == "fetch", jobs[id] == nil, jobs.count < 16,
+              let urlText = body["url"] as? String, let url = URL(string: urlText),
+              Self.sameOrigin(url), url.user == nil, url.password == nil,
+              Self.routes.contains(url.path), URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath == url.path,
+              url.query == nil, url.fragment == nil, body["method"] as? String == "POST",
+              let credentials = body["credentials"] as? String, ["same-origin", "include", "omit"].contains(credentials),
+              let headers = body["headers"] as? [String: String], headers.count <= 24,
+              headers.allSatisfy({ Self.headerNames.contains($0.key.lowercased()) && $0.value.utf8.count <= 8192 && !$0.value.contains("\r") && !$0.value.contains("\n") }),
+              let encoded = body["body"] as? String, encoded.utf8.count <= Self.requestLimit * 4 / 3 + 4,
+              let bytes = Data(base64Encoded: encoded), bytes.count <= Self.requestLimit else {
+            replyHandler(nil, "Unsupported authentication compatibility request"); return
+        }
+        let currentGeneration = generation
+        jobs[id] = Task { [weak self, weak webView] in
+            guard let self, let webView else { replyHandler(nil, "Authentication page closed"); return }
+            defer { if self.generation == currentGeneration { self.jobs[id] = nil } }
+            do {
+                var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: self.timeout)
+                request.httpMethod = "POST"; request.httpBody = bytes
+                request.allHTTPHeaderFields = headers
+                request.setValue(self.userAgent, forHTTPHeaderField: "User-Agent")
+                request.setValue(Self.origin.absoluteString, forHTTPHeaderField: "Origin")
+                request.setValue(Self.origin.absoluteString + "/", forHTTPHeaderField: "Referer")
+                request.setValue("empty", forHTTPHeaderField: "Sec-Fetch-Dest")
+                request.setValue("cors", forHTTPHeaderField: "Sec-Fetch-Mode")
+                request.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-Site")
+                let store = webView.configuration.websiteDataStore.httpCookieStore
+                if credentials != "omit" {
+                    let cookies = await store.allCookies()
+                    try Task.checkCancellation()
+                    let matching = cookies.filter { Self.cookie($0, matches: url) }
+                    if !matching.isEmpty { request.setValue(HTTPCookie.requestHeaderFields(with: matching)["Cookie"], forHTTPHeaderField: "Cookie") }
+                }
+                let configuration = URLSessionConfiguration.ephemeral
+                configuration.httpCookieStorage = nil
+                configuration.httpShouldSetCookies = false
+                configuration.urlCache = nil
+                let delegate = RejectRedirects()
+                let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+                defer { session.invalidateAndCancel() }
+                let (stream, response) = try await session.bytes(for: request)
+                guard let http = response as? HTTPURLResponse, http.url == url, !(300..<400).contains(http.statusCode) else { throw URLError(.badServerResponse) }
+                var data = Data()
+                for try await byte in stream {
+                    guard data.count < Self.responseLimit else { throw URLError(.dataLengthExceedsMaximum) }
+                    data.append(byte)
+                }
+                try Task.checkCancellation()
+                guard self.generation == currentGeneration, Self.sameOrigin(webView.url) else { throw CancellationError() }
+                var responseHeaders: [String: String] = [:]
+                for (name, value) in http.allHeaderFields {
+                    guard let name = name as? String, let value = value as? String else { continue }
+                    responseHeaders[name] = value
+                }
+                if credentials != "omit" {
+                    let cookies = HTTPCookie.cookies(withResponseHeaderFields: responseHeaders, for: url)
+                    for cookie in cookies {
+                        try Task.checkCancellation()
+                        guard self.generation == currentGeneration else { throw CancellationError() }
+                        if let expires = cookie.expiresDate, expires <= Date() { await store.deleteCookie(cookie) }
+                        else { await store.setCookie(cookie) }
+                    }
+                }
+                try Task.checkCancellation()
+                guard self.generation == currentGeneration else { throw CancellationError() }
+                let hidden: Set<String> = ["set-cookie", "set-cookie2", "content-encoding", "content-length", "connection", "transfer-encoding", "keep-alive", "proxy-authenticate", "proxy-authorization", "trailer", "upgrade"]
+                let exposed = responseHeaders.filter { !hidden.contains($0.key.lowercased()) }.map { [$0.key, $0.value] }
+                replyHandler(["status": http.statusCode, "statusText": "", "url": url.absoluteString, "headers": exposed, "body": data.base64EncodedString()], nil)
+            } catch {
+                replyHandler(nil, Task.isCancelled ? "Authentication request cancelled" : "Authentication compatibility transport failed")
+            }
+        }
+    }
+
+    private static func sameOrigin(_ url: URL?) -> Bool {
+        guard let url else { return false }
+        return url.scheme == origin.scheme && url.host == origin.host && (url.port ?? 443) == (origin.port ?? 443)
+    }
+
+    private static func cookie(_ cookie: HTTPCookie, matches url: URL) -> Bool {
+        guard let host = url.host, cookie.expiresDate.map({ $0 > Date() }) ?? true, !cookie.isSecure || url.scheme == "https" else { return false }
+        let domain = cookie.domain.lowercased()
+        let hostMatches = domain.hasPrefix(".") ? (host == String(domain.dropFirst()) || host.hasSuffix(domain)) : host == domain
+        let path = url.path.isEmpty ? "/" : url.path
+        let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
+        return hostMatches && (path == cookiePath || (path.hasPrefix(cookiePath) && (cookiePath.hasSuffix("/") || path.dropFirst(cookiePath.count).first == "/")))
+    }
+
+    private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+    }
+
+    static let fetchScript = #"""
+    (function() {
+      var origin = __LEGACY_AUTH_ORIGIN__;
+      var routes = new Set(__LEGACY_AUTH_ROUTES__);
+      if (window !== window.top || location.origin !== origin) return;
+      var originalFetch = window.fetch;
+      var handler = window.webkit.messageHandlers.shellAuthFetch;
+      function uuid() {
+        return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) { var r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
+      }
+      function abortError() { return new DOMException('The operation was aborted.', 'AbortError'); }
+      function decorate(response, url) {
+        Object.defineProperties(response, {url:{value:url},type:{value:'basic'},redirected:{value:false}});
+        var clone = response.clone.bind(response);
+        Object.defineProperty(response, 'clone', { value:function() { return decorate(clone(), url); } });
+        return response;
+      }
+      window.fetch = function(input, init) {
+        var url, method;
+        try {
+          url = new URL(input instanceof Request ? input.url : String(input), location.href);
+          method = String(init && init.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
+        } catch (error) { return originalFetch.apply(this, arguments); }
+        if (url.origin !== origin || !routes.has(url.pathname) || method !== 'POST') return originalFetch.apply(this, arguments);
+        var request;
+        try {
+          if (url.username || url.password || url.search || url.hash || url.pathname.indexOf('%') !== -1) throw new TypeError('Unsupported authentication URL');
+          if (init && init.body && typeof init.body.getReader === 'function') throw new TypeError('Streaming authentication requests are unsupported');
+          request = new Request(input, init);
+          if (!['cors','same-origin'].includes(request.mode) || request.redirect !== 'follow' || request.integrity || request.keepalive) throw new TypeError('Unsupported authentication fetch options');
+        } catch (error) { return Promise.reject(error); }
+        if (request.signal.aborted) return Promise.reject(abortError());
+        var id = uuid();
+        return new Promise(function(resolve, reject) {
+          var settled = false, sent = false;
+          function finish(error, response) {
+            if (settled) return; settled = true;
+            request.signal.removeEventListener('abort', cancel);
+            if (error) reject(error); else resolve(response);
+          }
+          function cancel() {
+            if (sent) handler.postMessage({action:'cancel',id:id}).catch(function() {});
+            finish(abortError());
+          }
+          request.signal.addEventListener('abort', cancel, {once:true});
+          request.arrayBuffer().then(function(buffer) {
+            if (settled) return;
+            if (buffer.byteLength > 262144) throw new TypeError('Authentication request is too large');
+            var bytes = new Uint8Array(buffer), text = '';
+            for (var at = 0; at < bytes.length; at += 8192) text += String.fromCharCode.apply(null, bytes.subarray(at, at + 8192));
+            var headers = {}; request.headers.forEach(function(value,name) { headers[name] = value; });
+            sent = true;
+            return handler.postMessage({action:'fetch',id:id,url:url.href,method:'POST',credentials:request.credentials,headers:headers,body:btoa(text)});
+          }).then(function(result) {
+            if (settled) return;
+            var decoded = atob(result.body), data = new Uint8Array(decoded.length);
+            for (var i = 0; i < decoded.length; i++) data[i] = decoded.charCodeAt(i);
+            var empty = [204,205,304].includes(result.status);
+            finish(null, decorate(new Response(empty ? null : data, {status:result.status,statusText:result.statusText,headers:result.headers}), result.url));
+          }).catch(function() { finish(request.signal.aborted ? abortError() : new TypeError('Authentication compatibility request failed')); });
+        });
+      };
+    })();
+    """#
+}

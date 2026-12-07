@@ -1308,6 +1308,13 @@ struct WebView: UIViewRepresentable {
         let webView = WKWebView(frame: .zero, configuration: config)
         // Present as Mobile Safari so web login flows don't treat the shell as an unsupported webview.
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        if LegacyWebKitAuthBridge.isNeeded {
+            let bridge = LegacyWebKitAuthBridge(userAgent: webView.customUserAgent!)
+            bridge.attach(to: webView)
+            config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: LegacyWebKitAuthBridge.handlerName)
+            config.userContentController.addUserScript(WKUserScript(source: LegacyWebKitAuthBridge.pageScript(), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            context.coordinator.authCompatibility = bridge
+        }
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = false
@@ -1361,6 +1368,7 @@ struct WebView: UIViewRepresentable {
             Task { @MainActor in model.debugText = text }
         }
         private let model: WebViewModel
+        var authCompatibility: LegacyWebKitAuthBridge?
         private var progressObservation: NSKeyValueObservation?
         private var loadingObservation: NSKeyValueObservation?
         private weak var observedWebView: WKWebView?
@@ -1510,6 +1518,10 @@ struct WebView: UIViewRepresentable {
                 model.isLoading = false
                 refreshControl?.endRefreshing()
             }
+        }
+
+        func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            authCompatibility?.cancelForNavigation()
         }
 
         private func recordNavigationFailure(_ webView: WKWebView, error: Error) {
