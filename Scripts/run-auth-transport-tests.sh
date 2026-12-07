@@ -26,6 +26,7 @@ xcrun --sdk macosx swiftc \
 failed=0
 for check in {0..8}; do
   if ! "$output/AuthClientTransportTests" "$check"; then
+    xcrun lldb --batch -o run -o "thread backtrace all" -- "$output/AuthClientTransportTests" "$check" || true
     failed=$((failed + 1))
   fi
 done
