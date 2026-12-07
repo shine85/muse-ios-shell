@@ -36,6 +36,9 @@ jobs:
       - name: Reproduce missing authentication diagnostics
         run: bash Scripts/run-auth-diagnostics-tests.sh --legacy --expect-failure
 
+      - name: Verify bounded authentication diagnostics
+        run: bash Scripts/run-auth-diagnostics-tests.sh
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

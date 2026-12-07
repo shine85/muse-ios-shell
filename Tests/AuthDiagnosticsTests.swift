@@ -21,6 +21,9 @@ struct AuthDiagnosticsTests {
         }
         do {
             try await pageRequestObservation()
+            #if !LEGACY_AUTH_DIAGNOSTICS
+            try nativeSanitizationAndBoundedHistory()
+            #endif
             print("PASS: authentication request metadata observed without changing the response")
             exit(0)
         } catch {
@@ -40,6 +43,19 @@ struct AuthDiagnosticsTests {
             case "/api/auth/native/restart":
                 try require(request.httpMethod == "POST", "Fixture must observe the actual authentication POST")
                 return (200, ["Content-Type": "application/json", "X-Private": secret], Data(payload.utf8))
+            case "/api/auth/native/start":
+                let scenario = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first?.value
+                switch scenario {
+                case "html": return (403, ["Content-Type": "text/html"], Data("<!doctype html><title>\(secret)</title>".utf8))
+                case "array": return (200, ["Content-Type": "application/json"], Data("[\"\(secret)\"]".utf8))
+                case "missing": return (200, ["Content-Type": "application/json"], Data("{\"private\":\"\(secret)\"}".utf8))
+                case "empty": return (200, ["Content-Type": "application/json"], Data("{\"csrf_token\":\"\"}".utf8))
+                case "typed": return (200, ["Content-Type": "application/json"], Data("{\"csrf_token\":7,\"flow_state\":\"\(secret)\"}".utf8))
+                case "large": return (200, ["Content-Type": "application/json"], Data(("{\"padding\":\"" + String(repeating: "x", count: 40_000) + "\"}").utf8))
+                default: throw DiagnosticFailure(message: "Unexpected start fixture scenario")
+                }
+            case "/api/auth/native/send-otp", "/api/auth/native/restart-extra":
+                return (200, ["Content-Type": "application/json"], Data("{}".utf8))
             default:
                 throw DiagnosticFailure(message: "Unexpected diagnostic fixture request")
             }
@@ -72,11 +88,106 @@ struct AuthDiagnosticsTests {
         }
         #endif
         try require(!browser.events.isEmpty, "Authentication request must produce structured diagnostics")
+        #if !LEGACY_AUTH_DIAGNOSTICS
+        let first = try await browser.waitForEvent(stage: "restart", after: 0)
+        try require(first["event"] as? String == "page_auth" && first["stage"] as? String == "restart" &&
+                    first["status"] as? Int == 200 && first["format"] as? String == "object" &&
+                    first["csrf"] as? String == "string" && first["flow"] as? String == "started",
+                    "Restart metadata must classify the observed response without copying its values")
+        let cases = [("html", "html", "absent"), ("array", "array", "absent"),
+                     ("missing", "object", "absent"), ("empty", "object", "empty-string"),
+                     ("typed", "object", "number"), ("large", "too-large", "absent")]
+        for (scenario, format, csrf) in cases {
+            let before = browser.events.count
+            let result = try await browser.run("""
+                const promise = fetch('/api/auth/native/start?case=' + scenario, {method:'POST', body:'{}'});
+                const samePromise = promise === window.__fixtureOriginalPromise;
+                const response = await promise;
+                const text = await response.text();
+                return {samePromise, status: response.status, length: text.length};
+                """, arguments: ["scenario": scenario]) as? [String: Any]
+            try require(result?["samePromise"] as? Bool == true, "Hook must return the exact original fetch Promise")
+            try require(result?["status"] as? Int == (scenario == "html" ? 403 : 200), "Hook must preserve non-2xx responses")
+            if scenario == "large" {
+                try require(result?["length"] as? Int == 40_014, "Diagnostic size limit must not truncate the caller's response body")
+            }
+            let event = try await browser.waitForEvent(stage: "start", after: before)
+            try require(event["format"] as? String == format, "Response format classification mismatch for \(scenario)")
+            if scenario != "large" && scenario != "html" && scenario != "array" {
+                try require(event["csrf"] as? String == csrf, "CSRF must expose only its type for \(scenario)")
+            }
+            if scenario == "typed" { try require(event["flow"] as? String == "other", "Unknown flow values must be redacted") }
+        }
+        let beforeUnwatched = browser.events.count
+        _ = try await browser.run("""
+            await fetch('/api/auth/native/send-otp', {method:'POST', body:'{}'});
+            await fetch('/api/auth/native/restart-extra', {method:'POST', body:'{}'});
+            return true;
+            """)
+        try await Task.sleep(nanoseconds: 150_000_000)
+        try require(browser.events.count == beforeUnwatched, "Only exact restart/start page requests may be observed")
+        try await foreignOriginMustNotObserve(script: script)
+        #endif
         let data = try JSONSerialization.data(withJSONObject: browser.events, options: [.sortedKeys])
         let rendered = String(decoding: data, as: UTF8.self)
         try require(!rendered.contains(secret) && !rendered.contains("secret="),
                     "Diagnostic output must exclude response values and URL query secrets")
     }
+
+    #if !LEGACY_AUTH_DIAGNOSTICS
+    @MainActor
+    private static func foreignOriginMustNotObserve(script: String) async throws {
+        let foreign = try LoopbackHTTPServer { request in
+            if request.url?.path == "/api/auth/native/restart" {
+                return (200, ["Content-Type": "application/json"], Data("{\"csrf_token\":\"private\"}".utf8))
+            }
+            return (200, ["Content-Type": "text/html"], Data("<!doctype html><title>Other origin</title>".utf8))
+        }
+        defer { foreign.stop() }
+        let browser = DiagnosticBrowser(script: script)
+        try await browser.load(foreign.url)
+        _ = try await browser.run("return (await fetch('/api/auth/native/restart', {method:'POST',body:'{}'})).status;")
+        try await Task.sleep(nanoseconds: 150_000_000)
+        try require(browser.events.isEmpty, "A different origin must not install the authentication observer")
+    }
+
+    @MainActor
+    private static func nativeSanitizationAndBoundedHistory() throws {
+        let secret = "CANARY_NATIVE_PRIVATE_0123456789"
+        let url = URL(string: "https://user:password@muse.ai/api/auth/native/restart?token=\(secret)#\(secret)")!
+        let response = HTTPURLResponse(url: url, statusCode: 403, httpVersion: "HTTP/1.1",
+            headerFields: ["Content-Type": "application/json; private=\(secret)", "Set-Cookie": "session=\(secret)"])!
+        let data = Data("{\"csrf_token\":\"\(secret)\",\"flow_state\":\"\(secret)\",\"detail\":\"\(secret)\"}".utf8)
+        let event = AuthDiagnostics.responseEvent(stage: "restart", response: response, data: data)
+        try require(event["status"] as? Int == 403 && event["format"] as? String == "object" &&
+                    event["csrf"] as? String == "string" && event["flow"] as? String == "other",
+                    "Native metadata must classify HTTP status and JSON fields without secret values")
+        let route = AuthDiagnostics.safeRoute(url)
+        try require(route == "native-restart", "Known route must be a fixed label without credentials, query, or fragment")
+        let log = AuthDiagnostics()
+        log.record(event)
+        try require(log.events.count == 1 && log.events[0]["status"] as? Int == 403,
+                    "Native diagnostics must retain safe structured metadata")
+        var poisoned = event
+        poisoned["detail"] = secret
+        poisoned["body"] = secret
+        poisoned["unknown"] = secret
+        poisoned["error"] = secret
+        log.record(poisoned)
+        try require(log.events.count == 2 && log.events[1]["status"] as? Int == 403,
+                    "Unknown fields must not discard the valid fields of a bounded event")
+        let serialized = String(decoding: try JSONSerialization.data(withJSONObject: log.events), as: UTF8.self)
+        try require(!serialized.contains(secret) && !serialized.contains("password"), "Native record must discard unknown fields and enum values")
+        let history = AuthDiagnostics()
+        for status in 200..<270 { history.record(["event": "native_auth", "stage": "restart", "status": status]) }
+        try require(history.events.count == 64 && history.events.first?["status"] as? Int == 206 &&
+                    history.events.last?["status"] as? Int == 269, "Diagnostic history must retain only the newest 64 events")
+        let previous = history.events.count
+        history.record(["event": "native_auth", "stage": "restart", "unknown": String(repeating: "x", count: 3000)])
+        try require(history.events.count == previous && history.events.last?["status"] as? Int == 269,
+                    "Oversized bridge messages must be rejected before recording")
+    }
+    #endif
 }
 
 @MainActor
@@ -89,6 +200,16 @@ private final class DiagnosticBrowser: NSObject, WKNavigationDelegate, WKScriptM
     init(script: String) {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
+        configuration.userContentController.addUserScript(WKUserScript(source: """
+            (function() {
+                const original = window.fetch;
+                window.fetch = function() {
+                    const promise = original.apply(this, arguments);
+                    window.__fixtureOriginalPromise = promise;
+                    return promise;
+                };
+            })();
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         configuration.userContentController.addUserScript(
             WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
         webView = WKWebView(frame: .zero, configuration: configuration)
@@ -116,6 +237,17 @@ private final class DiagnosticBrowser: NSObject, WKNavigationDelegate, WKScriptM
                 }
             }
         }
+    }
+
+    func waitForEvent(stage: String, after index: Int) async throws -> [String: Any] {
+        let deadline = Date().addingTimeInterval(3)
+        while Date() < deadline {
+            if let event = events.dropFirst(index).first(where: {
+                $0["stage"] as? String == stage && $0["format"] != nil
+            }) { return event }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        throw DiagnosticFailure(message: "Missing structured authentication event for \(stage)")
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {

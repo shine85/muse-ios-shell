@@ -23,9 +23,11 @@ final class AuthClient {
     private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
     private let webCookieStore: WKHTTPCookieStore
+    private let diagnostics: AuthDiagnostics?
 
-    init(webCookieStore: WKHTTPCookieStore) {
+    init(webCookieStore: WKHTTPCookieStore, diagnostics: AuthDiagnostics? = nil) {
         self.webCookieStore = webCookieStore
+        self.diagnostics = diagnostics
         let config = URLSessionConfiguration.default
         config.httpCookieStorage = cookieStorage
         config.httpCookieAcceptPolicy = .always
@@ -160,8 +162,10 @@ final class AuthClient {
         let token = (json["auth_meta_session"] as? [String: Any])?["frl_access_token"] as? String
         let redirect = json["redirect_to"] as? String
         guard token?.isEmpty == false || redirect?.isEmpty == false else {
+            diagnostics?.record(["event": "native_auth", "stage": "return", "result": "failed"])
             throw AuthError.message("登录接口未返回网页认证凭据或返回路径，请重新登录")
         }
+        diagnostics?.record(["event": "native_auth", "stage": "return", "result": "finished"])
         return BrowserLoginHandoff.Request(token: token, returnTo: redirect ?? "/")
     }
     private static func describe(_ value: Any?) -> String {
@@ -260,7 +264,7 @@ final class AuthClient {
         request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
         request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         request.setValue("1", forHTTPHeaderField: "Upgrade-Insecure-Requests")
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await observedData(for: request, stage: "start")
         guard let http = response as? HTTPURLResponse else {
             throw AuthError.message("响应异常")
         }
@@ -286,7 +290,8 @@ final class AuthClient {
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
 
-        let (data, response) = try await session.data(for: request)
+        let stage = path.split(separator: "/").last.map(String.init) ?? "unknown"
+        let (data, response) = try await observedData(for: request, stage: stage)
         guard let http = response as? HTTPURLResponse else {
             throw AuthError.message("响应异常")
         }
@@ -306,5 +311,18 @@ final class AuthClient {
         }
         try Task.checkCancellation()
         return json
+    }
+
+    private func observedData(for request: URLRequest, stage: String) async throws -> (Data, URLResponse) {
+        do {
+            let (data, response) = try await session.data(for: request)
+            if let http = response as? HTTPURLResponse {
+                diagnostics?.record(AuthDiagnostics.responseEvent(stage: stage, response: http, data: data))
+            }
+            return (data, response)
+        } catch {
+            diagnostics?.record(AuthDiagnostics.networkEvent(stage: stage, error: error))
+            throw error
+        }
     }
 }

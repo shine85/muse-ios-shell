@@ -12,6 +12,7 @@ final class WebViewModel: ObservableObject {
 
     weak var webView: WKWebView?
     fileprivate var loginHandoff: BrowserLoginHandoff?
+    let authDiagnostics = AuthDiagnostics()
 
     func completeNativeLogin(_ request: BrowserLoginHandoff.Request, client: AuthClient) async throws {
         guard loginHandoff == nil else { throw AuthClient.AuthError.message("网页认证正在交接，请稍候") }
@@ -23,7 +24,14 @@ final class WebViewModel: ObservableObject {
         try await client.syncCookiesToWebView()
         try Task.checkCancellation()
         guard webView === self.webView else { throw CancellationError() }
-        try await handoff.submit(token: request.token, returnTo: request.returnTo)
+        authDiagnostics.record(["event": "handoff", "stage": "bootstrap", "result": "started"])
+        do {
+            try await handoff.submit(token: request.token, returnTo: request.returnTo)
+            authDiagnostics.record(["event": "handoff", "stage": "bootstrap", "result": "submitted"])
+        } catch {
+            authDiagnostics.record(["event": "handoff", "stage": "bootstrap", "result": "failed"])
+            throw error
+        }
     }
 
     func reload() {
@@ -86,9 +94,15 @@ final class WebViewModel: ObservableObject {
     func pageErrors() async -> String {
         guard let webView else { return "网页还没加载" }
         return await withCheckedContinuation { continuation in
-            webView.evaluateJavaScript("JSON.stringify({href: location.href, errors: window.__shellErrors || [], ready: document.readyState})") { result, error in
+            webView.evaluateJavaScript("JSON.stringify({errors: window.__shellErrors || [], ready: document.readyState})") { result, error in
                 if let text = result as? String {
-                    continuation.resume(returning: text)
+                    let page = text.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) }
+                    let report: [String: Any] = ["page": page ?? [:],
+                        "route": AuthDiagnostics.safeRoute(webView.url),
+                        "build": Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown",
+                        "authDiagnostics": self.authDiagnostics.events]
+                    let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
+                    continuation.resume(returning: data.map { String(decoding: $0, as: UTF8.self) } ?? "诊断序列化失败")
                 } else {
                     continuation.resume(returning: "读取失败：\(error?.localizedDescription ?? "无结果")")
                 }
@@ -891,16 +905,21 @@ struct WebView: UIViewRepresentable {
           });
           var origError = console.error;
           console.error = function() {
-            push('console', Array.prototype.map.call(arguments, String).join(' '));
+            if (arguments[0] === '[GatewayWS] Failed to get auth token') push('console', '[GatewayWS] Failed to get auth token');
+            else push('console', Array.prototype.map.call(arguments, String).join(' '));
             return origError.apply(console, arguments);
           };
         })();
         """
         let errorScript = WKUserScript(source: errorHook, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(errorScript)
+        let authScript = WKUserScript(source: AuthDiagnostics.pageScript(origin: URL(string: "https://muse.ai")!),
+                                      injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        config.userContentController.addUserScript(authScript)
 
         config.userContentController.add(context.coordinator, name: "shellDebug")
         config.userContentController.add(context.coordinator, name: "shellDownload")
+        config.userContentController.add(context.coordinator, name: "shellAuthDiagnostic")
 
         // iOS 16.2 WebKit cannot parse class static blocks (`static{...}`,
         // Safari 16.4+), which two muse.ai chunks use, killing the main UI.
@@ -1318,6 +1337,11 @@ struct WebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "shellAuthDiagnostic" {
+                guard message.frameInfo.isMainFrame, let event = message.body as? [String: Any] else { return }
+                model.authDiagnostics.record(event)
+                return
+            }
             if message.name == "shellDownload" {
                 guard let dict = message.body as? [String: Any],
                       let name = dict["name"] as? String,
@@ -1419,6 +1443,13 @@ struct WebView: UIViewRepresentable {
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationResponse: WKNavigationResponse,
                      decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+            if webView === model.webView, navigationResponse.isForMainFrame,
+               let response = navigationResponse.response as? HTTPURLResponse {
+                var event = AuthDiagnostics.responseEvent(stage: "return", response: response)
+                event["event"] = "navigation"
+                event["stage"] = AuthDiagnostics.safeRoute(response.url) == "meta-bootstrap" ? "bootstrap" : "return"
+                model.authDiagnostics.record(event)
+            }
             let disposition = (navigationResponse.response as? HTTPURLResponse)?
                 .value(forHTTPHeaderField: "Content-Disposition") ?? ""
             if !navigationResponse.canShowMIMEType || disposition.lowercased().contains("attachment") {
@@ -1464,19 +1495,33 @@ struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            recordNavigationFailure(webView, error: error)
             showError(error)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            recordNavigationFailure(webView, error: error)
             showError(error)
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if webView === model.webView {
+                model.authDiagnostics.record(["event": "navigation", "stage": "return", "result": "finished",
+                                               "route": AuthDiagnostics.safeRoute(webView.url)])
+            }
             Task { @MainActor in
                 model.errorMessage = nil
                 model.isLoading = false
                 refreshControl?.endRefreshing()
             }
+        }
+
+        private func recordNavigationFailure(_ webView: WKWebView, error: Error) {
+            guard webView === model.webView else { return }
+            var event = AuthDiagnostics.networkEvent(stage: "return", error: error)
+            event["event"] = "navigation"
+            event["route"] = AuthDiagnostics.safeRoute(webView.url)
+            model.authDiagnostics.record(event)
         }
 
         private func showError(_ error: Error) {

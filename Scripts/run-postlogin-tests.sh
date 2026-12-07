@@ -66,7 +66,7 @@ if text.count(old) != 1:
     raise SystemExit("Current AuthClient fixed endpoint did not match the loopback adapter")
 path.write_text(text.replace(old, 'private let baseURL = fixtureBaseURL'), encoding="utf-8")
 PY
-  sources=("$output/AuthClient.swift" "$repo_root/MuseShell/PwdBrowser.swift" "$repo_root/MuseShell/BrowserLoginHandoff.swift")
+  sources=("$output/AuthClient.swift" "$repo_root/MuseShell/PwdBrowser.swift" "$repo_root/MuseShell/BrowserLoginHandoff.swift" "$repo_root/MuseShell/AuthDiagnostics.swift")
   compiler_options=(-framework WebKit -framework CryptoKit)
 fi
 

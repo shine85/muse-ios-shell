@@ -1,0 +1,220 @@
+import Foundation
+import CoreFoundation
+
+/// A bounded, in-memory trace. Page messages are untrusted and are validated
+/// again here; only fixed labels and numeric statuses can enter an export.
+@MainActor
+final class AuthDiagnostics {
+    private(set) var events: [[String: Any]] = []
+    private static let limit = 64
+    private static let byteLimit = 16_384
+    private static let types: Set<String> = ["absent", "null", "string", "empty-string", "array", "object", "number", "boolean"]
+    private static let labels: [String: Set<String>] = [
+        "event": ["page_auth", "native_auth", "navigation", "gateway", "handoff"],
+        "stage": ["restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "bootstrap", "return", "unknown"],
+        "method": ["GET", "POST", "other"],
+        "route": ["muse-root", "muse-login", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "meta-bootstrap", "other", "none"],
+        "mime": ["json", "html", "text", "other", "missing"],
+        "format": ["object", "array", "null", "string", "number", "boolean", "invalid-json", "html", "empty", "too-large", "unavailable"],
+        "csrf": types,
+        "flow": ["new", "started", "existing", "other", "absent"],
+        "result": ["response", "network-error", "submitted", "failed", "started", "finished"],
+        "error": ["TypeError", "AbortError", "NetworkError", "SecurityError", "SyntaxError", "other"],
+        "statusType": types, "typeType": types, "messageType": types,
+        "category": ["network", "unauthorized", "forbidden", "timeout", "other"]
+    ]
+
+    func record(_ event: [String: Any]) {
+        guard event.count <= 20, JSONSerialization.isValidJSONObject(event),
+              let data = try? JSONSerialization.data(withJSONObject: event), data.count <= 2048,
+              let kind = event["event"] as? String, Self.labels["event"]!.contains(kind) else { return }
+        var safe: [String: Any] = [:]
+        for (key, values) in Self.labels {
+            if let value = event[key] as? String, values.contains(value) { safe[key] = value }
+        }
+        for key in ["status", "code"] {
+            if let value = event[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+               value.doubleValue == Double(value.intValue),
+               (key == "status" ? (0...599).contains(value.intValue) : (-100_000...100_000).contains(value.intValue)) {
+                safe[key] = value.intValue
+            }
+        }
+        if let value = event["redirected"] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() {
+            safe["redirected"] = value.boolValue
+        }
+        events.append(safe)
+        if events.count > Self.limit { events.removeFirst(events.count - Self.limit) }
+    }
+
+    static func safeRoute(_ url: URL?) -> String {
+        guard let url else { return "none" }
+        guard url.scheme == "https" else { return "other" }
+        let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? ""
+        if url.host == "auth.meta.com", path == "/hatch/session/bootstrap/" { return "meta-bootstrap" }
+        guard url.host == "muse.ai" else { return "other" }
+        switch path {
+        case "", "/": return "muse-root"
+        case "/login": return "muse-login"
+        case "/api/auth/native/restart": return "native-restart"
+        case "/api/auth/native/start": return "native-start"
+        case "/api/auth/native/send-otp": return "native-send-otp"
+        case "/api/auth/native/confirm-otp": return "native-confirm-otp"
+        case "/api/auth/native/confirm-password": return "native-confirm-password"
+        case "/api/auth/native/two-factor": return "native-two-factor"
+        default: return "other"
+        }
+    }
+
+    static func responseEvent(stage: String, response: HTTPURLResponse, data: Data? = nil) -> [String: Any] {
+        var event: [String: Any] = ["event": "native_auth", "stage": labels["stage"]!.contains(stage) ? stage : "unknown",
+                                  "status": response.statusCode, "route": safeRoute(response.url),
+                                  "mime": mime(response.mimeType), "result": "response"]
+        guard let data else { return event }
+        if data.count > byteLimit { event["format"] = "too-large"; return event }
+        if data.isEmpty { event["format"] = "empty"; return event }
+        guard let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+            event["format"] = mime(response.mimeType) == "html" ? "html" : "invalid-json"
+            return event
+        }
+        event["format"] = valueType(value) == "empty-string" ? "string" : valueType(value)
+        if let object = value as? [String: Any] {
+            event["csrf"] = valueType(object["csrf_token"])
+            if let flow = object["flow_state"] as? String {
+                event["flow"] = ["new", "started", "existing"].contains(flow) ? flow : "other"
+            } else { event["flow"] = object["flow_state"] == nil ? "absent" : "other" }
+        }
+        return event
+    }
+
+    static func networkEvent(stage: String, error: Error) -> [String: Any] {
+        var event: [String: Any] = ["event": "native_auth", "stage": stage, "result": "network-error", "error": "other"]
+        let failure = error as NSError
+        if failure.domain == NSURLErrorDomain { event["code"] = failure.code }
+        return event
+    }
+
+    private static func mime(_ value: String?) -> String {
+        guard let value else { return "missing" }
+        let value = value.lowercased().split(separator: ";").first.map(String.init) ?? ""
+        if value == "application/json" || value == "application/problem+json" { return "json" }
+        if value == "text/html" || value == "application/xhtml+xml" { return "html" }
+        return value == "text/plain" ? "text" : "other"
+    }
+
+    private static func valueType(_ value: Any?) -> String {
+        guard let value else { return "absent" }
+        if value is NSNull { return "null" }
+        if let string = value as? String { return string.isEmpty ? "empty-string" : "string" }
+        if value is [Any] { return "array" }
+        if value is [String: Any] { return "object" }
+        if let number = value as? NSNumber { return CFGetTypeID(number) == CFBooleanGetTypeID() ? "boolean" : "number" }
+        return "object"
+    }
+
+    static func pageScript(origin: URL) -> String {
+        let encoded = String(data: try! JSONSerialization.data(withJSONObject: [origin.absoluteString]), encoding: .utf8)!
+        return "(function(origin) {\n" + pageObserver + "\n})(" + encoded + "[0]);"
+    }
+
+    private static let pageObserver = #"""
+    if (location.origin !== origin) return;
+    const send = function(event) {
+      try { window.webkit.messageHandlers.shellAuthDiagnostic.postMessage(event); } catch (_) {}
+    };
+    const type = function(value) {
+      if (value === undefined) return 'absent';
+      if (value === null) return 'null';
+      if (Array.isArray(value)) return 'array';
+      if (typeof value === 'string') return value ? 'string' : 'empty-string';
+      return ['number','boolean','object'].includes(typeof value) ? typeof value : 'object';
+    };
+    const route = function(value) {
+      try {
+        const url = new URL(value, origin);
+        if (url.origin !== origin) return 'other';
+        if (url.pathname === '/api/auth/native/restart') return 'native-restart';
+        if (url.pathname === '/api/auth/native/start') return 'native-start';
+      } catch (_) {}
+      return 'other';
+    };
+    const mime = function(value) {
+      if (!value) return 'missing';
+      value = value.split(';')[0].toLowerCase();
+      if (value === 'application/json' || value === 'application/problem+json') return 'json';
+      if (value === 'text/html' || value === 'application/xhtml+xml') return 'html';
+      return value === 'text/plain' ? 'text' : 'other';
+    };
+    const inspect = async function(response, event) {
+      event.status = response.status;
+      event.redirected = response.redirected;
+      event.route = route(response.url);
+      event.mime = mime(response.headers.get('Content-Type'));
+      event.result = 'response';
+      send(Object.assign({}, event));
+      let reader;
+      try {
+        reader = response.clone().body.getReader();
+        const chunks = [];
+        let size = 0;
+        while (true) {
+          const part = await reader.read();
+          if (part.done) break;
+          size += part.value.byteLength;
+          if (size > 16384) { event.format = 'too-large'; break; }
+          chunks.push(part.value);
+        }
+        if (!event.format) {
+          const bytes = new Uint8Array(size);
+          let offset = 0;
+          for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+          if (size === 0) event.format = 'empty';
+          else {
+            try {
+              const data = JSON.parse(new TextDecoder().decode(bytes));
+              event.format = type(data) === 'empty-string' ? 'string' : type(data);
+              if (data && typeof data === 'object' && !Array.isArray(data)) {
+                event.csrf = type(data.csrf_token);
+                event.flow = data.flow_state === undefined ? 'absent' : ['new','started','existing'].includes(data.flow_state) ? data.flow_state : 'other';
+              }
+            } catch (_) { event.format = event.mime === 'html' ? 'html' : 'invalid-json'; }
+          }
+        }
+      } catch (_) { event.format = 'unavailable'; }
+      finally {
+        if (reader) { reader.cancel().catch(function() {}); reader.releaseLock(); }
+      }
+      send(event);
+    };
+    const originalFetch = window.fetch;
+    window.fetch = function() {
+      const promise = originalFetch.apply(this, arguments);
+      try {
+        const input = arguments[0], options = arguments[1];
+        const label = route(typeof input === 'string' || input instanceof URL ? input : input.url);
+        if (label !== 'native-restart' && label !== 'native-start') return promise;
+        const method = String(options && options.method || input && input.method || 'GET').toUpperCase();
+        const base = {event:'page_auth',stage:label === 'native-restart' ? 'restart' : 'start',method:['GET','POST'].includes(method) ? method : 'other'};
+        promise.then(function(response) { return inspect(response, base); }, function(error) {
+          base.result = 'network-error';
+          base.error = error && ['TypeError','AbortError','NetworkError','SecurityError','SyntaxError'].includes(error.name) ? error.name : 'other';
+          send(base);
+        }).catch(function() {});
+      } catch (_) {}
+      return promise;
+    };
+    const originalError = console.error;
+    console.error = function() {
+      try {
+        if (arguments[0] === '[GatewayWS] Failed to get auth token') {
+          const detail = arguments[1];
+          const object = detail && typeof detail === 'object' ? detail : {};
+          const event = {event:'gateway',statusType:type(object.status),typeType:type(object.type),messageType:type(object.message)};
+          if (Number.isInteger(object.status) && object.status >= 0 && object.status <= 599) event.status = object.status;
+          event.category = ['network','unauthorized','forbidden','timeout'].includes(object.type) ? object.type : 'other';
+          send(event);
+        }
+      } catch (_) {}
+      return originalError.apply(this, arguments);
+    };
+    """#
+}

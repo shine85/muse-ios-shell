@@ -131,7 +131,8 @@ struct LoginView: View {
         guard let webView = model.webView else {
             throw AuthClient.AuthError.message("网页还没加载，请稍后重试")
         }
-        let client = AuthClient(webCookieStore: webView.configuration.websiteDataStore.httpCookieStore)
+        let client = AuthClient(webCookieStore: webView.configuration.websiteDataStore.httpCookieStore,
+                                diagnostics: model.authDiagnostics)
         authClient = client
         return client
     }
