@@ -200,18 +200,37 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         if (request.signal.aborted) return Promise.reject(abortError());
         var id = uuid();
         return new Promise(function(resolve, reject) {
-          var settled = false, sent = false;
+          var settled = false, sent = false, reader = null;
           function finish(error, response) {
             if (settled) return; settled = true;
             request.signal.removeEventListener('abort', cancel);
             if (error) reject(error); else resolve(response);
           }
           function cancel() {
+            if (reader) reader.cancel().catch(function() {});
             if (sent) handler.postMessage({action:'cancel',id:id}).catch(function() {});
             finish(abortError());
           }
           request.signal.addEventListener('abort', cancel, {once:true});
-          request.arrayBuffer().then(function(buffer) {
+          async function readBody() {
+            if (!request.body || typeof request.body.getReader !== 'function') return request.arrayBuffer();
+            reader = request.body.getReader();
+            var chunks = [], length = 0;
+            try {
+              while (!settled) {
+                var part = await reader.read();
+                if (part.done) break;
+                length += part.value.byteLength;
+                if (length > 262144) { await reader.cancel(); throw new TypeError('Authentication request is too large'); }
+                chunks.push(part.value);
+              }
+              if (settled) throw abortError();
+              var bytes = new Uint8Array(length), offset = 0;
+              chunks.forEach(function(chunk) { bytes.set(chunk,offset); offset += chunk.byteLength; });
+              return bytes.buffer;
+            } finally { reader = null; }
+          }
+          readBody().then(function(buffer) {
             if (settled) return;
             if (buffer.byteLength > 262144) throw new TypeError('Authentication request is too large');
             var bytes = new Uint8Array(buffer), text = '';

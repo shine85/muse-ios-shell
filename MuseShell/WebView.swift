@@ -1521,10 +1521,12 @@ struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            guard webView === model.webView else { return }
             authCompatibility?.cancelForNavigation()
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            guard webView === model.webView else { return }
             authCompatibility?.documentDidCommit()
         }
 

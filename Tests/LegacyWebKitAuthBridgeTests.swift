@@ -124,7 +124,7 @@ private final class Driver: NSObject, WKNavigationDelegate {
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { loading?.resume(throwing:error); loading=nil }
     func run(_ script: String) async throws -> Any {
         try await withCheckedThrowingContinuation { continuation in
-            browser.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .page) { result in continuation.resume(with: result) }
+            browser.callAsyncJavaScript(script, arguments: [:], in: nil, in: .page, completionHandler: { result in continuation.resume(with: result) })
         }
     }
 }
