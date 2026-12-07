@@ -62,7 +62,7 @@ struct PostLoginHandoffTests {
             }
         }
         defer { server.stop() }
-        fixtureBaseURL = server.url
+        fixtureBaseURL = URL(string: String(server.url.absoluteString.dropLast()))!
         fixtureBootstrapURL = server.url.appendingPathComponent("hatch/session/bootstrap/")
 
         let client = AuthClient()
