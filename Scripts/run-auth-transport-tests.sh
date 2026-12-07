@@ -23,4 +23,11 @@ xcrun --sdk macosx swiftc \
   "$repo_root/Tests/AuthClientTransportTests.swift" \
   -o "$output/AuthClientTransportTests"
 
-"$output/AuthClientTransportTests"
+failed=0
+for check in {0..8}; do
+  if ! "$output/AuthClientTransportTests" "$check"; then
+    failed=$((failed + 1))
+  fi
+done
+echo "Native AuthClient checks: $((9 - failed))/9 passed"
+test "$failed" = 0

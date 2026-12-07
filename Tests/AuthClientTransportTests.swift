@@ -158,6 +158,11 @@ private struct Harness {
     }
 
     func cookie(_ name: String, value: String) throws -> HTTPCookie {
+        if cookieDomain == "127.0.0.1", name == "fixture_flow",
+           let cookie = HTTPCookie.cookies(withResponseHeaderFields: ["Set-Cookie": "\(name)=\(value); Path=/; HttpOnly"],
+                                          for: loopbackServers[0].url).first {
+            return cookie
+        }
         var properties: [HTTPCookiePropertyKey: Any] = [.name: name, .value: value, .domain: cookieDomain, .path: "/"]
         if cookieDomain != "127.0.0.1" { properties[.secure] = "TRUE" }
         guard let cookie = HTTPCookie(properties: properties) else { throw CheckFailure(message: "Invalid local cookie fixture") }
@@ -185,8 +190,10 @@ struct AuthClientTransportTests {
             ("HTTP failure boundaries", transportFailures),
             ("two-factor cookie rotation", twoFactorFlow)
         ]
+        let selection = CommandLine.arguments.dropFirst().first.flatMap(Int.init)
         var failures = 0
-        for (name, run) in checks {
+        for (index, item) in checks.enumerated() where selection == nil || selection == index {
+            let (name, run) = item
             do {
                 try await run()
                 print("PASS: \(name)")
@@ -195,8 +202,8 @@ struct AuthClientTransportTests {
                 FileHandle.standardError.write(Data("FAIL: \(name): \(error.localizedDescription)\n".utf8))
             }
         }
-        print("Native AuthClient checks: \(checks.count - failures)/\(checks.count) passed")
         if failures > 0 { exit(1) }
+        exit(0)
     }
 
     // A return to page.fetch, dropped CSRF/body/header, or skipped bootstrap fails this test.
@@ -286,6 +293,9 @@ struct AuthClientTransportTests {
         // A deliberately new login flow must start from the current browser cookies again.
         let priorRequestCount = requests.count
         await harness.webData.httpCookieStore.setCookie(try harness.cookie("fixture_flow", value: "next-browser-flow"))
+        let nextFlowCookies = await harness.webData.httpCookieStore.allCookies()
+        try check(nextFlowCookies.contains { $0.name == "fixture_flow" && $0.value == "next-browser-flow" },
+                  "WebKit fixture must replace the previous HttpOnly flow cookie before starting a new flow")
         _ = try await harness.client.requestCode(identifier: "fixture@example.invalid")
         let nextRequests = Array(FixtureURLProtocol.received().dropFirst(priorRequestCount))
         try check(nextRequests.map(\.path) == ["/", "/api/auth/native/restart", "/api/auth/native/send-otp"],
