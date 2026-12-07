@@ -4,11 +4,10 @@ import WebKit
 /// Native login client for muse.ai (email/phone + verification code),
 /// replicating the web login HTTP flow:
 ///   GET / -> POST /api/auth/native/restart -> POST /api/auth/native/send-otp
-///   -> POST /api/auth/native/confirm-otp -> POST auth.meta.com/hatch/session/bootstrap/
-/// Session cookies collected along the way are copied into the WKWebView
-/// cookie store so the shell opens already signed in.
+///   -> POST /api/auth/native/confirm-otp -> browser form handoff.
+/// Web authentication continues in the shell's existing WKWebView.
+@MainActor
 final class AuthClient {
-    static let shared = AuthClient()
 
     private let session: URLSession
     private let cookieStorage = HTTPCookieStorage.shared
@@ -23,7 +22,10 @@ final class AuthClient {
     private let baseURL = URL(string: "https://muse.ai")!
     private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
-    private init() {
+    private let webCookieStore: WKHTTPCookieStore
+
+    init(webCookieStore: WKHTTPCookieStore) {
+        self.webCookieStore = webCookieStore
         let config = URLSessionConfiguration.default
         config.httpCookieStorage = cookieStorage
         config.httpCookieAcceptPolicy = .always
@@ -45,7 +47,7 @@ final class AuthClient {
     }
 
     enum VerifyOutcome {
-        case loggedIn(diagnostic: String)
+        case browserHandoff(BrowserLoginHandoff.Request)
         case twoFactorRequired(methods: String, diagnostic: String)
     }
 
@@ -64,11 +66,9 @@ final class AuthClient {
         return result
     }
 
-    /// Step 2: submit the code; on success exchange the Meta session and
-    /// sync cookies into the web view. Returns a diagnostic summary
-    /// (response keys and cookie names only, never values).
+    /// Keep the native flow's newest cookies until its final browser handoff.
     func verifyCode(identifier: String, code: String) async throws -> VerifyOutcome {
-        await syncCookiesFromWebView()
+        try Task.checkCancellation()
         let json = try await confirmOTP(code: code)
         return try await handleAuthResponse(json, step: "confirm-otp")
     }
@@ -113,15 +113,14 @@ final class AuthClient {
             notes.append("two_factor_required=\(Self.describe(json["two_factor_required"]))")
             return .twoFactorRequired(methods: methods, diagnostic: notes.joined(separator: "\n"))
         }
-        let diagnostic = try await finishLogin(from: json, notes: &notes)
-        return .loggedIn(diagnostic: diagnostic)
+        return .browserHandoff(try finishLogin(from: json))
     }
 
     /// Step 3 (only when the account has 2FA): submit the second-factor code.
     /// Body shape from a working open-source implementation (Code-Hex/MuseKnock):
     /// {code, method_id, remember_device: false, security_key_related_origins: true}
-    func verifyTwoFactor(code: String) async throws -> String {
-        await syncCookiesFromWebView()
+    func verifyTwoFactor(code: String) async throws -> BrowserLoginHandoff.Request {
+        try Task.checkCancellation()
         var notes: [String] = []
         let path = "/api/auth/native/two-factor"
         let methodId = twoFactorMethodId ?? ""
@@ -139,7 +138,7 @@ final class AuthClient {
                 if let state = json["registration_state"] as? String {
                     notes.append("registration_state=\(state)")
                 }
-                return try await finishLogin(from: json, notes: &notes)
+                return try finishLogin(from: json)
             } catch let error as AuthError {
                 notes.append("[\(label)]: \(error.localizedDescription)")
                 if case .message(let text) = error,
@@ -151,25 +150,18 @@ final class AuthClient {
         throw AuthError.message(notes.joined(separator: "\n"))
     }
 
-    private func finishLogin(from json: [String: Any], notes: inout [String]) async throws -> String {
-        if let session = json["auth_meta_session"] as? [String: Any],
-           let token = session["frl_access_token"] as? String {
-            let status = try await bootstrap(frlAccessToken: token)
-            notes.append("bootstrap HTTP \(status)")
-        } else if let redirect = json["redirect_to"] as? String {
-            let (_, http) = try await get(baseURL.appendingPathComponent(redirect))
-            notes.append("redirect_to \(redirect) HTTP \(http.statusCode)")
-        } else if (json["registration_state"] as? String) == "completion_required" {
+    private func finishLogin(from json: [String: Any]) throws -> BrowserLoginHandoff.Request {
+        try Task.checkCancellation()
+        if (json["registration_state"] as? String) == "completion_required" {
             throw AuthError.message("服务器返回注册补全流程，这个账号可能还没完成 Muse 注册")
         }
-        await syncCookiesToWebView()
-        let names = (cookieStorage.cookies ?? []).map { $0.name }.sorted()
-        notes.append("Cookie: \(names.joined(separator: ","))")
-        let (_, sessionHTTP) = try await get(baseURL.appendingPathComponent("/api/session"))
-        notes.append("/api/session HTTP \(sessionHTTP.statusCode)")
-        return notes.joined(separator: "\n")
+        let token = (json["auth_meta_session"] as? [String: Any])?["frl_access_token"] as? String
+        let redirect = json["redirect_to"] as? String
+        guard token?.isEmpty == false || redirect?.isEmpty == false else {
+            throw AuthError.message("登录接口未返回网页认证凭据或返回路径，请重新登录")
+        }
+        return BrowserLoginHandoff.Request(token: token, returnTo: redirect ?? "/")
     }
-
     private static func describe(_ value: Any?) -> String {
         guard let value else { return "无" }
         // JSONSerialization throws an ObjC exception (uncatchable crash) on
@@ -184,15 +176,16 @@ final class AuthClient {
 
     /// Copy every cookie from the URLSession storage into the web view store.
     func syncCookiesToWebView() async {
-        let store = WKWebsiteDataStore.default().httpCookieStore
+        let store = webCookieStore
         for cookie in cookieStorage.cookies ?? [] {
+            if Task.isCancelled { return }
             await store.setCookie(cookie)
         }
     }
 
     /// Copy the web view's cookies into the URLSession storage.
     func syncCookiesFromWebView() async {
-        let store = WKWebsiteDataStore.default().httpCookieStore
+        let store = webCookieStore
         let cookies = await store.allCookies()
         for cookie in cookies {
             cookieStorage.setCookie(cookie)
@@ -202,6 +195,9 @@ final class AuthClient {
     // MARK: - Endpoints
 
     private func restart() async throws {
+        try Task.checkCancellation()
+        twoFactorMethodId = nil
+        twoFactorMethodType = nil
         waterfallId = UUID().uuidString.lowercased()
         let json = try await postJSON(path: "/api/auth/native/restart",
                                       body: ["resume": false],
@@ -249,18 +245,6 @@ final class AuthClient {
             }
             throw error
         }
-    }
-
-    private func bootstrap(frlAccessToken: String) async throws -> Int {
-        let url = URL(string: "https://auth.meta.com/hatch/session/bootstrap/")!
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        let encoded = frlAccessToken.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? frlAccessToken
-        request.httpBody = "frl_access_token=\(encoded)".data(using: .utf8)
-        let (_, response) = try await session.data(for: request) // redirects followed; cookies stored
-        return (response as? HTTPURLResponse)?.statusCode ?? -1
     }
 
     // MARK: - HTTP helpers
@@ -316,6 +300,7 @@ final class AuthClient {
             let tail = detail.isEmpty ? excerpt : detail
             throw AuthError.message(tail.isEmpty ? "[\(step)] \(type)" : "[\(step)] \(type)：\(tail)")
         }
+        try Task.checkCancellation()
         return json
     }
 }

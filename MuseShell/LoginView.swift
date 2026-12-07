@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Native login form: identifier (email/phone) -> verification code.
-/// Talks to AuthClient; on success the web view reloads already signed in.
+/// Native verification hands the remaining session navigation to the web view.
 struct LoginView: View {
     @ObservedObject var model: WebViewModel
     @Environment(\.dismiss) private var dismiss
@@ -15,6 +15,8 @@ struct LoginView: View {
     @State private var twoFactorInfo: String?
     @State private var busy = false
     @State private var statusText: String?
+    @State private var authClient: AuthClient?
+    @State private var operation: Task<Void, Never>?
 
     var body: some View {
         NavigationStack {
@@ -75,30 +77,30 @@ struct LoginView: View {
                         .disabled(busy)
 
                     Button("密码登录") {
-                        Task { await loginWithPassword() }
+                        operation = Task { await loginWithPassword() }
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(busy || identifier.trimmingCharacters(in: .whitespaces).isEmpty || password.isEmpty)
 
                     Button("发送验证码") {
-                        Task { await sendCode() }
+                        operation = Task { await sendCode() }
                     }
                     .disabled(busy || identifier.trimmingCharacters(in: .whitespaces).isEmpty)
                 } else if needsTwoFactor {
                     Button("验证双重验证") {
-                        Task { await verifyTwoFactor() }
+                        operation = Task { await verifyTwoFactor() }
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(busy || twoFactorCode.trimmingCharacters(in: .whitespaces).isEmpty)
                 } else {
                     Button("登录") {
-                        Task { await verify() }
+                        operation = Task { await verify() }
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(busy || code.trimmingCharacters(in: .whitespaces).isEmpty)
 
                     Button("重新发送验证码") {
-                        Task { await sendCode() }
+                        operation = Task { await sendCode() }
                     }
                     .disabled(busy)
                 }
@@ -118,13 +120,30 @@ struct LoginView: View {
                 }
             }
         }
+        .onDisappear { operation?.cancel() }
+    }
+
+    private func client() throws -> AuthClient {
+        if let authClient { return authClient }
+        guard let webView = model.webView else {
+            throw AuthClient.AuthError.message("网页还没加载，请稍后重试")
+        }
+        let client = AuthClient(webCookieStore: webView.configuration.websiteDataStore.httpCookieStore)
+        authClient = client
+        return client
+    }
+
+    private func handoff(_ request: BrowserLoginHandoff.Request) async throws {
+        statusText = "正在交给网页继续认证…"
+        try await model.completeNativeLogin(request, client: client())
+        dismiss()
     }
 
     private func sendCode() async {
         busy = true
         statusText = nil
         do {
-            let result = try await AuthClient.shared.requestCode(identifier: identifier.trimmingCharacters(in: .whitespaces))
+            let result = try await client().requestCode(identifier: identifier.trimmingCharacters(in: .whitespaces))
             codeSent = true
             var note = "验证码已发送"
             if result.passwordLoginAvailable {
@@ -144,20 +163,13 @@ struct LoginView: View {
         busy = true
         statusText = nil
         do {
-            let outcome = try await AuthClient.shared.verifyCode(
+            let outcome = try await client().verifyCode(
                 identifier: identifier.trimmingCharacters(in: .whitespaces),
                 code: code.trimmingCharacters(in: .whitespaces)
             )
             switch outcome {
-            case .loggedIn(let diagnostic):
-                await AuthClient.shared.syncCookiesToWebView()
-                model.reload()
-                if diagnostic.contains("/api/session HTTP 200") {
-                    statusText = "登录成功"
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
-                } else {
-                    statusText = "接口走完但会话未生效，诊断：\n\(diagnostic)"
-                }
+            case .browserHandoff(let request):
+                try await handoff(request)
             case .twoFactorRequired(let methods, let diagnostic):
                 needsTwoFactor = true
                 twoFactorInfo = methods
@@ -173,20 +185,13 @@ struct LoginView: View {
         busy = true
         statusText = nil
         do {
-            let outcome = try await AuthClient.shared.loginWithPassword(
+            let outcome = try await client().loginWithPassword(
                 identifier: identifier.trimmingCharacters(in: .whitespaces),
                 password: password
             )
             switch outcome {
-            case .loggedIn(let diagnostic):
-                await AuthClient.shared.syncCookiesToWebView()
-                model.reload()
-                if diagnostic.contains("/api/session HTTP 200") {
-                    statusText = "登录成功"
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
-                } else {
-                    statusText = "接口走完但会话未生效，诊断：\n\(diagnostic)"
-                }
+            case .browserHandoff(let request):
+                try await handoff(request)
             case .twoFactorRequired(let methods, let diagnostic):
                 needsTwoFactor = true
                 codeSent = true
@@ -203,17 +208,10 @@ struct LoginView: View {
         busy = true
         statusText = nil
         do {
-            let diagnostic = try await AuthClient.shared.verifyTwoFactor(
+            let request = try await client().verifyTwoFactor(
                 code: twoFactorCode.trimmingCharacters(in: .whitespaces)
             )
-            await AuthClient.shared.syncCookiesToWebView()
-            model.reload()
-            if diagnostic.contains("/api/session HTTP 200") {
-                statusText = "登录成功"
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
-            } else {
-                statusText = "双重验证走完但会话未生效，诊断：\n\(diagnostic)"
-            }
+            try await handoff(request)
         } catch {
             statusText = "双重验证失败：\(error.localizedDescription)"
         }

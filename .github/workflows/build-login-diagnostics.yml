@@ -30,6 +30,9 @@ jobs:
       - name: Reproduce legacy post-login defect
         run: bash Scripts/run-postlogin-tests.sh --legacy --expect-failure
 
+      - name: Verify post-login browser continuation
+        run: bash Scripts/run-postlogin-tests.sh
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

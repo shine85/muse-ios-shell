@@ -11,6 +11,18 @@ final class WebViewModel: ObservableObject {
     @Published var debugText: String = "点「扫描脚本语法」开始"
 
     weak var webView: WKWebView?
+    fileprivate var loginHandoff: BrowserLoginHandoff?
+
+    func completeNativeLogin(_ request: BrowserLoginHandoff.Request, client: AuthClient) async throws {
+        guard let webView else { throw AuthClient.AuthError.message("网页还没加载，请稍后重试") }
+        try Task.checkCancellation()
+        await client.syncCookiesToWebView()
+        try Task.checkCancellation()
+        guard webView === self.webView else { throw CancellationError() }
+        let handoff = BrowserLoginHandoff(webView: webView)
+        loginHandoff = handoff
+        try await handoff.submit(token: request.token, returnTo: request.returnTo)
+    }
 
     func reload() {
         errorMessage = nil
@@ -1381,6 +1393,13 @@ struct WebView: UIViewRepresentable {
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            if model.loginHandoff?.shouldCancelNavigation(in: webView, request: navigationAction.request,
+                isMainFrame: navigationAction.targetFrame?.isMainFrame == true) == true {
+                decisionHandler(.cancel)
+                return
+            }
+            model.loginHandoff?.observeNavigation(in: webView, request: navigationAction.request,
+                                                   isMainFrame: navigationAction.targetFrame?.isMainFrame == true)
             guard let target = navigationAction.request.url else {
                 decisionHandler(.allow)
                 return
