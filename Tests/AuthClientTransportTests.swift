@@ -174,30 +174,29 @@ struct AuthClientTransportTests {
             FileHandle.standardError.write(Data("FAIL: native auth suite exceeded 60 seconds\n".utf8))
             exit(1)
         }
-        do {
-            try await otpFlow()
-            print("PASS: native OTP flow, request contract, cross-origin bootstrap without CORS")
-            try await cookiesRoundTrip()
-            print("PASS: real WebKit and URLSession cookie stores synchronize both ways")
-            try await restartFailure()
-            print("PASS: restart 403 stops authentication and preserves only safe diagnostics")
-            try await problemClassification()
-            print("PASS: restart diagnostic allows known problem types and rejects private values")
-            try await responseFormats()
-            print("PASS: restart diagnostic classifies JSON, HTML challenge, text, empty and media types")
-            try await responseURLPrivacy()
-            print("PASS: response origin and known path survive while credentials, query and unknown path stay private")
-            try await tracePrivacy()
-            print("PASS: valid trace IDs survive; arbitrary values and trailing newline injection are rejected")
-            try await transportFailures()
-            print("PASS: initial GET, bootstrap and session HTTP failures cannot report authenticated success")
-            try await twoFactorFlow()
-            print("PASS: two-factor public flow retains method ID and completes the session")
-            print("PASS: 9 native AuthClient transport checks")
-        } catch {
-            FileHandle.standardError.write(Data("FAIL: \(error.localizedDescription)\n".utf8))
-            exit(1)
+        let checks: [(String, () async throws -> Void)] = [
+            ("OTP flow and real HTTP cookie rotation", otpFlow),
+            ("WebKit and native cookie bridge", cookiesRoundTrip),
+            ("restart failure metadata", restartFailure),
+            ("problem type privacy", problemClassification),
+            ("response format privacy", responseFormats),
+            ("response URL privacy", responseURLPrivacy),
+            ("trace header privacy", tracePrivacy),
+            ("HTTP failure boundaries", transportFailures),
+            ("two-factor cookie rotation", twoFactorFlow)
+        ]
+        var failures = 0
+        for (name, run) in checks {
+            do {
+                try await run()
+                print("PASS: \(name)")
+            } catch {
+                failures += 1
+                FileHandle.standardError.write(Data("FAIL: \(name): \(error.localizedDescription)\n".utf8))
+            }
         }
+        print("Native AuthClient checks: \(checks.count - failures)/\(checks.count) passed")
+        if failures > 0 { exit(1) }
     }
 
     // A return to page.fetch, dropped CSRF/body/header, or skipped bootstrap fails this test.
@@ -293,7 +292,7 @@ struct AuthClientTransportTests {
                   "A new login attempt must start a fresh native authentication flow")
         try check(nextRequests[0].hasCookie("fixture_flow", value: "next-browser-flow") &&
                   nextRequests[1].hasCookie("fixture_flow", value: "next-browser-flow"),
-                  "A new flow must import the current WebKit cookie before initial GET and restart")
+                  "A new flow must import current WebKit cookie; initial=\(nextRequests[0].request.value(forHTTPHeaderField: "Cookie") ?? "none"), restart=\(nextRequests[1].request.value(forHTTPHeaderField: "Cookie") ?? "none")")
         try check(nextRequests[2].hasCookie("fixture_flow", value: "restart-cookie"),
                   "A new restart response must become authoritative for the new flow")
     }
