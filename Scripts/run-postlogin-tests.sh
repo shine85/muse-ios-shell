@@ -52,21 +52,28 @@ for old, new in replacements.items():
 path.write_text(text, encoding="utf-8")
 PY
   sources=("$output/LegacyAuthClient.swift" "$repo_root/MuseShell/PwdBrowser.swift")
-  compiler_options=(-D LEGACY_POSTLOGIN -framework CryptoKit)
+  compiler_options=(-framework WebKit -D LEGACY_POSTLOGIN -framework CryptoKit)
 else
   sources=("$repo_root/MuseShell/BrowserLoginHandoff.swift")
-  compiler_options=()
+  compiler_options=(-framework WebKit)
 fi
 
-xcrun --sdk macosx swiftc \
+if ! xcrun --sdk macosx swiftc \
   -target "$(uname -m)-apple-macosx12.0" \
   -swift-version 5 -parse-as-library \
   -module-cache-path "$output/module-cache" \
-  -framework WebKit "${compiler_options[@]}" \
+  "${compiler_options[@]}" \
   "${sources[@]}" \
   "$repo_root/Tests/LoopbackHTTPServer.swift" \
   "$repo_root/Tests/PostLoginHandoffTests.swift" \
-  -o "$output/PostLoginHandoffTests"
+  -o "$output/PostLoginHandoffTests"; then
+  echo "FAIL: post-login test compilation failed; no tests were run." >&2
+  exit 1
+fi
+if [[ ! -x "$output/PostLoginHandoffTests" ]]; then
+  echo "FAIL: post-login compiler did not produce an executable; no tests were run." >&2
+  exit 1
+fi
 
 if [[ "$legacy" != 1 ]]; then
   failed=0

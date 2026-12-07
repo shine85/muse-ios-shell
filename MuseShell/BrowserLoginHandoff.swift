@@ -25,8 +25,6 @@ final class BrowserLoginHandoff {
     private var expectedMethod: String?
     private var attemptID: UUID?
     private var timeoutTask: Task<Void, Never>?
-    private var cancelledURL: URL?
-    private var cancelledMethod: String?
 
     init(webView: WKWebView,
          origin: URL = URL(string: "https://muse.ai")!,
@@ -54,8 +52,9 @@ final class BrowserLoginHandoff {
         attemptID = id
         expectedURL = Self.withoutFragment(token == nil ? destination : bootstrapURL)
         expectedMethod = token == nil ? "GET" : "POST"
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { pending in
+        // Once the browser receives this script, navigation belongs to the web
+        // flow. Closing the native sheet must not cancel or replay that POST.
+        try await withCheckedThrowingContinuation { pending in
                 continuation = pending
                 timeoutTask = Task { [weak self] in
                     do { try await Task.sleep(nanoseconds: 10_000_000_000) }
@@ -83,9 +82,6 @@ final class BrowserLoginHandoff {
                             }
                         }
                     }
-            }
-        } onCancel: {
-            Task { @MainActor [weak self] in self?.finish(id: id, error: CancellationError()) }
         }
     }
 
@@ -96,18 +92,9 @@ final class BrowserLoginHandoff {
         finish(id: id, error: nil)
     }
 
-    func shouldCancelNavigation(in webView: WKWebView, request: URLRequest, isMainFrame: Bool) -> Bool {
-        webView === self.webView && isMainFrame && request.httpMethod == cancelledMethod &&
-            request.url.map(Self.withoutFragment) == cancelledURL
-    }
-
     private func finish(id: UUID, error: Error?) {
         guard attemptID == id else { return }
         let pending = continuation
-        if error != nil {
-            cancelledURL = expectedURL
-            cancelledMethod = expectedMethod
-        }
         continuation = nil
         attemptID = nil
         expectedURL = nil

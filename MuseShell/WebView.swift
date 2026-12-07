@@ -14,13 +14,15 @@ final class WebViewModel: ObservableObject {
     fileprivate var loginHandoff: BrowserLoginHandoff?
 
     func completeNativeLogin(_ request: BrowserLoginHandoff.Request, client: AuthClient) async throws {
+        guard loginHandoff == nil else { throw AuthClient.AuthError.message("网页认证正在交接，请稍候") }
         guard let webView else { throw AuthClient.AuthError.message("网页还没加载，请稍后重试") }
+        let handoff = BrowserLoginHandoff(webView: webView)
+        loginHandoff = handoff
+        defer { loginHandoff = nil }
         try Task.checkCancellation()
         await client.syncCookiesToWebView()
         try Task.checkCancellation()
         guard webView === self.webView else { throw CancellationError() }
-        let handoff = BrowserLoginHandoff(webView: webView)
-        loginHandoff = handoff
         try await handoff.submit(token: request.token, returnTo: request.returnTo)
     }
 
@@ -1393,11 +1395,6 @@ struct WebView: UIViewRepresentable {
         func webView(_ webView: WKWebView,
                      decidePolicyFor navigationAction: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            if model.loginHandoff?.shouldCancelNavigation(in: webView, request: navigationAction.request,
-                isMainFrame: navigationAction.targetFrame?.isMainFrame == true) == true {
-                decisionHandler(.cancel)
-                return
-            }
             model.loginHandoff?.observeNavigation(in: webView, request: navigationAction.request,
                                                    isMainFrame: navigationAction.targetFrame?.isMainFrame == true)
             guard let target = navigationAction.request.url else {

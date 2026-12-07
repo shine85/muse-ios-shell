@@ -17,6 +17,7 @@ struct LoginView: View {
     @State private var statusText: String?
     @State private var authClient: AuthClient?
     @State private var operation: Task<Void, Never>?
+    @State private var handingOff = false
 
     var body: some View {
         NavigationStack {
@@ -117,10 +118,12 @@ struct LoginView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { dismiss() }
+                        .disabled(handingOff)
                 }
             }
         }
         .onDisappear { operation?.cancel() }
+        .interactiveDismissDisabled(handingOff)
     }
 
     private func client() throws -> AuthClient {
@@ -134,6 +137,8 @@ struct LoginView: View {
     }
 
     private func handoff(_ request: BrowserLoginHandoff.Request) async throws {
+        handingOff = true
+        defer { handingOff = false }
         statusText = "正在交给网页继续认证…"
         try await model.completeNativeLogin(request, client: client())
         dismiss()

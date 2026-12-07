@@ -234,11 +234,6 @@ private final class BrowserDriver: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                  decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        if handoff?.shouldCancelNavigation(in: webView, request: navigationAction.request,
-                                          isMainFrame: navigationAction.targetFrame?.isMainFrame == true) == true {
-            decisionHandler(.cancel)
-            return
-        }
         handoff?.observeNavigation(in: webView, request: navigationAction.request,
                                    isMainFrame: navigationAction.targetFrame?.isMainFrame == true)
         decisionHandler(.allow)
