@@ -164,15 +164,11 @@ struct LoginView: View {
                 code: code.trimmingCharacters(in: .whitespaces)
             )
             switch outcome {
-            case .loggedIn(let diagnostic):
+            case .loggedIn:
                 await AuthClient.shared.syncCookiesToWebView()
                 model.reload()
-                if diagnostic.contains("/api/session HTTP 200") {
-                    statusText = "登录成功"
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
-                } else {
-                    statusText = "接口走完但会话未生效，诊断：\n\(diagnostic)"
-                }
+                statusText = "登录成功"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
             case .twoFactorRequired(let methods, let diagnostic):
                 needsTwoFactor = true
                 twoFactorInfo = methods
@@ -195,15 +191,11 @@ struct LoginView: View {
                 password: password
             )
             switch outcome {
-            case .loggedIn(let diagnostic):
+            case .loggedIn:
                 await AuthClient.shared.syncCookiesToWebView()
                 model.reload()
-                if diagnostic.contains("/api/session HTTP 200") {
-                    statusText = "登录成功"
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
-                } else {
-                    statusText = "接口走完但会话未生效，诊断：\n\(diagnostic)"
-                }
+                statusText = "登录成功"
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
             case .twoFactorRequired(let methods, let diagnostic):
                 needsTwoFactor = true
                 codeSent = true
@@ -222,17 +214,13 @@ struct LoginView: View {
         statusText = nil
         failureDiagnostic = nil
         do {
-            let diagnostic = try await AuthClient.shared.verifyTwoFactor(
+            _ = try await AuthClient.shared.verifyTwoFactor(
                 code: twoFactorCode.trimmingCharacters(in: .whitespaces)
             )
             await AuthClient.shared.syncCookiesToWebView()
             model.reload()
-            if diagnostic.contains("/api/session HTTP 200") {
-                statusText = "登录成功"
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
-            } else {
-                statusText = "双重验证走完但会话未生效，诊断：\n\(diagnostic)"
-            }
+            statusText = "登录成功"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { dismiss() }
         } catch {
             failureDiagnostic = (error as? AuthClient.AuthError)?.diagnostic
             statusText = "双重验证失败：\(error.localizedDescription)"

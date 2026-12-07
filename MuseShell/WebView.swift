@@ -1336,7 +1336,7 @@ struct WebView: UIViewRepresentable {
               enumerable: desc.enumerable,
               get: function() { return desc.get.call(this); },
               set: function(v) {
-                if (isChunk(v) && !this.__shellHandled) {
+                if (!this.noModule && isChunk(v) && !this.__shellHandled) {
                   this.__shellHandled = true;
                   loadTransformed(v, this, true);
                   return;
@@ -1348,7 +1348,7 @@ struct WebView: UIViewRepresentable {
           try {
             var origSetAttr = Element.prototype.setAttribute;
             Element.prototype.setAttribute = function(name, value) {
-              if (this.tagName === 'SCRIPT' && name === 'src' && isChunk(value) && !this.__shellHandled) {
+              if (this.tagName === 'SCRIPT' && !this.noModule && name === 'src' && isChunk(value) && !this.__shellHandled) {
                 this.__shellHandled = true;
                 loadTransformed(value, this, true);
                 return;
@@ -1360,7 +1360,9 @@ struct WebView: UIViewRepresentable {
             var mo = new MutationObserver(function(muts) {
               muts.forEach(function(m) {
                 m.addedNodes.forEach(function(node) {
-                  if (node.tagName === 'SCRIPT' && node.src && isChunk(node.src) && !node.__shellHandled) {
+                  // A legacy nomodule bundle must stay skipped on WebKit.
+                  // Recreating it as a plain script would replace native APIs.
+                  if (node.tagName === 'SCRIPT' && !node.noModule && node.src && isChunk(node.src) && !node.__shellHandled) {
                     node.__shellHandled = true;
                     var origSrc = node.getAttribute('src') || node.src;
                     node.remove();
