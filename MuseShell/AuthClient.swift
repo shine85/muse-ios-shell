@@ -28,8 +28,18 @@ final class AuthClient {
 
     enum AuthError: Error, LocalizedError {
         case message(String)
+        case httpFailure(message: String, diagnostic: String?)
         var errorDescription: String? {
-            switch self { case .message(let text): return text }
+            switch self {
+            case .message(let text): return text
+            case .httpFailure(let message, _): return message
+            }
+        }
+        var diagnostic: String? {
+            switch self {
+            case .message: return nil
+            case .httpFailure(_, let diagnostic): return diagnostic
+            }
         }
     }
 
@@ -118,6 +128,7 @@ final class AuthClient {
     func verifyTwoFactor(code: String) async throws -> String {
         await syncCookiesFromWebView()
         var notes: [String] = []
+        var lastFailureDiagnostic: String?
         let path = "/api/auth/native/two-factor"
         let methodId = twoFactorMethodId ?? ""
         let bodies: [[String: Any]] = [
@@ -136,14 +147,14 @@ final class AuthClient {
                 }
                 return try await finishLogin(from: json, notes: &notes)
             } catch let error as AuthError {
+                lastFailureDiagnostic = error.diagnostic
                 notes.append("[\(label)]: \(error.localizedDescription)")
-                if case .message(let text) = error,
-                   !text.contains("Enter your security code") {
-                    throw AuthError.message(notes.joined(separator: "\n"))
+                if !error.localizedDescription.contains("Enter your security code") {
+                    throw AuthError.httpFailure(message: notes.joined(separator: "\n"), diagnostic: error.diagnostic)
                 }
             }
         }
-        throw AuthError.message(notes.joined(separator: "\n"))
+        throw AuthError.httpFailure(message: notes.joined(separator: "\n"), diagnostic: lastFailureDiagnostic)
     }
 
     private func finishLogin(from json: [String: Any], notes: inout [String]) async throws -> String {
@@ -225,7 +236,7 @@ final class AuthClient {
                                       includeCSRF: true)
         } catch let error as AuthError {
             // CSRF self-heal: restart once and retry (documented behavior).
-            if case .message(let text) = error, text.contains("csrfFailed") {
+            if error.localizedDescription.contains("csrfFailed") {
                 try await restart()
                 return try await postJSON(path: "/api/auth/native/confirm-otp",
                                           body: body,
@@ -237,27 +248,59 @@ final class AuthClient {
 
     private func bootstrap(frlAccessToken: String) async throws -> Int {
         let encoded = frlAccessToken.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? frlAccessToken
-        let (status, _) = try await webFetch(
+        let response = try await webFetch(
             url: "https://auth.meta.com/hatch/session/bootstrap/",
             method: "POST",
             headers: ["Content-Type": "application/x-www-form-urlencoded"],
             body: "frl_access_token=\(encoded)")
-        return status
+        return response.status
     }
 
     // MARK: - HTTP helpers (all through the web view's own fetch)
 
-    /// Runs fetch in the active WKWebView session. Returns (status, body text).
-    private func webFetch(url: String, method: String, headers: [String: String], body: String?) async throws -> (Int, String) {
+    /// HTTP failures retain a separate, allowlisted diagnostic for the device UI.
+    private func webFetch(url: String, method: String, headers: [String: String], body: String?) async throws -> (status: Int, text: String, diagnostic: String?) {
         guard let webView else { throw AuthError.message("网页还没加载") }
         let headersJSON = (try? JSONSerialization.data(withJSONObject: headers))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
         let js = """
         const opts = { method: method, credentials: 'include', headers: JSON.parse(headersJSON) };
         if (body !== null && body !== undefined) opts.body = body;
+        function safeOrigin(value) {
+          try {
+            const parsed = new URL(value);
+            return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.origin : '<unavailable>';
+          } catch (_) { return '<unavailable>'; }
+        }
+        function safeResponseURL(value) {
+          try {
+            const parsed = new URL(value);
+            const paths = ['/', '/login', '/aymh/', '/aymh/redirect-cycle', '/hatch/session/bootstrap/',
+              '/api/auth/native/restart', '/api/auth/native/start', '/api/auth/native/send-otp',
+              '/api/auth/native/confirm-otp', '/api/auth/native/confirm-password', '/api/auth/native/two-factor'];
+            return safeOrigin(value) + (paths.indexOf(parsed.pathname) >= 0 ? parsed.pathname : '/<redacted>');
+          } catch (_) { return '<unavailable>'; }
+        }
+        const pageOrigin = safeOrigin(location.href);
         const r = await fetch(url, opts);
         const t = await r.text();
-        return { status: r.status, text: t };
+        let diagnostic = null;
+        if (!r.ok) {
+          const lines = ['pageOrigin=' + pageOrigin, 'responseURL=' + safeResponseURL(r.url),
+            'status=' + r.status, 'redirected=' + r.redirected, 'responseType=' + r.type];
+          const traceHeaders = [
+            ['x-request-id', /^(?:[0-9a-f]{16,64}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i],
+            ['x-correlation-id', /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i],
+            ['traceparent', /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/i],
+            ['cf-ray', /^[0-9a-f]{16,32}-[A-Z]{3}$/]
+          ];
+          traceHeaders.forEach(function(entry) {
+            const value = r.headers.get(entry[0]);
+            if (value && entry[1].test(value)) lines.push(entry[0] + '=' + value);
+          });
+          diagnostic = lines.join(String.fromCharCode(10));
+        }
+        return { status: r.status, text: t, diagnostic: diagnostic };
         """
         var args: [String: Any] = ["url": url, "method": method, "headersJSON": headersJSON, "body": NSNull()]
         if let body { args["body"] = body }
@@ -267,14 +310,14 @@ final class AuthClient {
               let text = dict["text"] as? String else {
             throw AuthError.message("响应异常")
         }
-        return (status, text)
+        return (status, text, dict["diagnostic"] as? String)
     }
 
     @discardableResult
     private func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
-        let (status, text) = try await webFetch(url: url.absoluteString, method: "GET", headers: [:], body: nil)
-        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!
-        return (Data(text.utf8), response)
+        let fetched = try await webFetch(url: url.absoluteString, method: "GET", headers: [:], body: nil)
+        let response = HTTPURLResponse(url: url, statusCode: fetched.status, httpVersion: nil, headerFields: nil)!
+        return (Data(fetched.text.utf8), response)
     }
 
     private func postJSON(path: String, body: [String: Any], includeCSRF: Bool) async throws -> [String: Any] {
@@ -288,13 +331,17 @@ final class AuthClient {
         }
         let bodyJSON = (try? JSONSerialization.data(withJSONObject: body))
             .flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
-        let (status, text) = try await webFetch(
+        let fetched = try await webFetch(
             url: baseURL.appendingPathComponent(path).absoluteString,
             method: "POST", headers: headers, body: bodyJSON)
+        let (status, text, diagnostic) = fetched
         let data = Data(text.utf8)
         let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         guard (200..<300).contains(status) else {
             let step = path.split(separator: "/").last.map(String.init) ?? path
+            if path == "/api/auth/native/restart", status == 403 {
+                throw AuthError.httpFailure(message: "[restart] HTTP 403：身份验证初始化被拒绝", diagnostic: diagnostic)
+            }
             let type = (json["type"] as? String) ?? "HTTP \(status)"
             let detail = (json["detail"] as? String) ?? ""
             var excerpt = ""
@@ -304,7 +351,7 @@ final class AuthClient {
                 excerpt = String(stripped.prefix(120))
             }
             let tail = detail.isEmpty ? excerpt : detail
-            throw AuthError.message(tail.isEmpty ? "[\(step)] \(type)" : "[\(step)] \(type)：\(tail)")
+            throw AuthError.httpFailure(message: tail.isEmpty ? "[\(step)] \(type)" : "[\(step)] \(type)：\(tail)", diagnostic: diagnostic)
         }
         return json
     }
