@@ -92,9 +92,19 @@ final class LoopbackHTTPServer {
         let end = headerEnd!
         let lines = String(decoding: data.prefix(end), as: UTF8.self).components(separatedBy: "\r\n")
         let first = lines[0].split(separator: " ")
-        guard first.count == 3, first[1].hasPrefix("/"),
-              let target = URL(string: String(first[1]), relativeTo: baseURL)?.absoluteURL,
-              target.host == "127.0.0.1", target.port == baseURL.port else { throw URLError(.badURL) }
+        guard first.count == 3 else { throw URLError(.badURL) }
+        let requestTarget = String(first[1])
+        let target: URL?
+        if requestTarget.hasPrefix("/") {
+            target = URL(string: String(baseURL.absoluteString.dropLast()) + requestTarget)
+        } else {
+            // URLSession may use absolute-form when the CI host has a proxy.
+            target = URL(string: requestTarget)
+        }
+        guard let target, target.host == "127.0.0.1", target.port == baseURL.port else {
+            FileHandle.standardError.write(Data("Unexpected loopback request target: \(requestTarget)\n".utf8))
+            throw URLError(.badURL)
+        }
         var request = URLRequest(url: target)
         request.httpMethod = String(first[0])
         for line in lines.dropFirst() where !line.isEmpty {
