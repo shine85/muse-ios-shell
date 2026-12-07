@@ -56,6 +56,18 @@ async function main() {
     const abort = new AbortController(); abort.abort();
     await assert.rejects(context.fetch(origin + routes[0], { method: 'POST', body: '{}', signal: abort.signal }), e => e.name === 'AbortError');
     assert.equal(bridged, before + 1, 'Pre-cancel must not send');
+    let cancelled = false;
+    const whileReading = new AbortController();
+    const stream = new ReadableStream({
+      async pull(controller) { await new Promise(resolve => setTimeout(resolve, 10)); controller.enqueue(new Uint8Array([1,2,3])); },
+      cancel() { cancelled = true; }
+    });
+    const streamingRequest = new Request(origin + routes[0], { method:'POST',body:stream,duplex:'half',signal:whileReading.signal });
+    const reading = context.fetch(streamingRequest);
+    setTimeout(() => whileReading.abort(), 25);
+    await assert.rejects(reading, e => e.name === 'AbortError');
+    assert.equal(cancelled,true,'Cancellation must stop the actual request body stream');
+    assert.equal(bridged,before+1,'Body-read cancellation must not send');
     console.log('PASS: actual fetch script preserves bytes/Response/clone and only bridges allowed POSTs; cancellation sends nothing');
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
 }
