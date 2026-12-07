@@ -15,6 +15,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Select Xcode
         run: |
@@ -25,6 +26,9 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+
+      - name: Reproduce legacy post-login defect
+        run: bash Scripts/run-postlogin-tests.sh --legacy --expect-failure
 
       - name: Install XcodeGen
         run: brew install xcodegen
