@@ -33,6 +33,9 @@ jobs:
       - name: Verify post-login browser continuation
         run: bash Scripts/run-postlogin-tests.sh
 
+      - name: Reproduce missing authentication diagnostics
+        run: bash Scripts/run-auth-diagnostics-tests.sh --legacy --expect-failure
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
