@@ -33,7 +33,7 @@ jobs:
           node Tests/session-diagnostics.test.cjs
           node Tests/legacy-wake-fetch.test.cjs
 
-      - name: Reproduce missing VM wake metadata
+      - name: Reproduce missing native VM wake transport
         run: bash Scripts/run-legacy-auth-bridge-tests.sh --legacy-wake --expect-failure
 
       - name: Verify legacy authentication bridge in WebKit

@@ -55,7 +55,7 @@ set +e
 status=$?
 set -e
 if [[ "$expect_failure" == 1 ]]; then
-  if [[ "$status" == 42 ]]; then echo "EXPECTED FAILURE CONFIRMED: previous route set omits wake metadata (exit 42)."; exit 0; fi
-  echo "FAIL: expected wake metadata exit 42, received $status." >&2; exit 1
+  if [[ "$status" == 42 ]]; then echo "EXPECTED FAILURE CONFIRMED: previous route set bypasses native wake transport (exit 42)."; exit 0; fi
+  echo "FAIL: expected wake transport exit 42, received $status." >&2; exit 1
 fi
 exit "$status"

@@ -82,11 +82,17 @@ struct LegacyWebKitAuthBridgeTests {
                 const result = await response.json();
                 return {status:response.status,preserved:result.accepted === true && result.body === body};
                 """) as? [String: Any]
+            let wakeRequests = server.received.filter { $0.httpMethod == "POST" && $0.url?.path == "/api/hatch/vm/wake" }
+            try check(wakeRequests.count == 1, "The page must send exactly one wake request")
+            let usedNativeWakeTransport = wakeRequests[0].value(forHTTPHeaderField: "User-Agent") == "fixture-agent"
             #if LEGACY_VM_WAKE_ROUTES
-            if wake?["status"] as? Int == 403 {
-                FileHandle.standardError.write(Data("FAIL[EXPECTED_VM_WAKE_METADATA_GAP]: previous exact route set leaves real WK wake POST without compatibility metadata (exit 42)\n".utf8)); exit(42)
+            // Modern WebKit supplies metadata itself, so HTTP 403 cannot identify the old route gap.
+            // Observe the actual transport instead; the separate JS fixture covers missing headers.
+            if !usedNativeWakeTransport {
+                FileHandle.standardError.write(Data("FAIL[EXPECTED_VM_WAKE_BRIDGE_GAP]: previous exact route set leaves the real WK wake POST outside native transport (exit 42)\n".utf8)); exit(42)
             }
             #endif
+            try check(usedNativeWakeTransport, "Actual WK wake request must use the native compatibility transport")
             try check(wake?["status"] as? Int == 200 && wake?["preserved"] as? Bool == true, "Actual WK wake request must receive metadata and preserve its bytes")
             let tokenFailure = try await driver.run("""
                 const response = await fetch('/api/hatch/token',{method:'POST',body:'vm-mismatch'});
