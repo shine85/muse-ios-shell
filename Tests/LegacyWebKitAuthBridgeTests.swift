@@ -31,10 +31,33 @@ struct LegacyWebKitAuthBridgeTests {
                     return (403, ["Content-Type": "application/json", "Set-Cookie": "fixture_auth=; Max-Age=0; Path=/; HttpOnly"], Data("{\"error\":\"fixture-denied\"}".utf8))
                 }
                 if path == "/api/auth/native/start" { return (302, ["Location": "/redirect-target"], Data()) }
-                return (201, ["Content-Type": "application/json", "Set-Cookie": "fixture_auth=rotated; Path=/; HttpOnly"], Data("{\"csrf_token\":\"fixture-only\"}".utf8))
+                // Distinct casing writes real repeated HTTP fields on the wire.
+                // This includes an Expires comma; do not substitute an Any-array mock.
+                return (201, ["Content-Type": "application/json",
+                    "Set-Cookie": "fixture_auth=rotated; Path=/; HttpOnly",
+                    "set-cookie": "fixture_aux=preserved; Expires=Wed, 09 Jun 2038 10:18:14 GMT; Path=/; HttpOnly",
+                    "SET-COOKIE": "fixture_third=retained; Path=/; HttpOnly"], Data("{\"csrf_token\":\"fixture-only\"}".utf8))
             }
             defer { server.stop() }
             fixtureOrigin = URL(string: String(server.url.absoluteString.dropLast()))!
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.httpCookieStorage = nil
+            configuration.httpShouldSetCookies = false
+            let session = URLSession(configuration: configuration)
+            defer { session.invalidateAndCancel() }
+            var duplicateRequest = URLRequest(url: fixtureOrigin.appendingPathComponent("api/auth/native/restart"))
+            duplicateRequest.httpMethod = "POST"
+            duplicateRequest.httpBody = Data("{}".utf8)
+            duplicateRequest.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-Site")
+            duplicateRequest.setValue("empty", forHTTPHeaderField: "Sec-Fetch-Dest")
+            duplicateRequest.setValue("cors", forHTTPHeaderField: "Sec-Fetch-Mode")
+            let (_, duplicateResponse) = try await session.data(for: duplicateRequest)
+            let duplicateHTTP = duplicateResponse as! HTTPURLResponse
+            let fieldTypes = duplicateHTTP.allHeaderFields.compactMap { name, value -> String? in
+                guard (name as? String)?.lowercased() == "set-cookie" else { return nil }
+                return String(describing: type(of: value))
+            }
+            print("OBSERVED: Darwin real duplicate Set-Cookie field types: \(fieldTypes.joined(separator: ","))")
             let driver = Driver(origin: fixtureOrigin)
             try await driver.load()
             let result = try await driver.run("""
@@ -47,6 +70,7 @@ struct LegacyWebKitAuthBridgeTests {
                 const next = await fetch('/api/auth/check',{method:'POST',body:'byte-fixture'});
                 const read = await next.json();
                 if (!read.cookie.includes('fixture_auth=rotated') || read.body !== 'byte-fixture' || read.origin !== location.origin) return 'cookie-or-byte-loss';
+                if (!read.cookie.includes('fixture_aux=preserved') || !read.cookie.includes('fixture_third=retained')) return 'duplicate-cookie-loss';
                 const omit = await fetch('/api/auth/check',{method:'POST',body:'{}',credentials:'omit'});
                 if ((await omit.json()).cookie !== '') return 'omit-sent-cookie';
                 const denied = await fetch('/api/hatch/token',{method:'POST',body:'{}'});
