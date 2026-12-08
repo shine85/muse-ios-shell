@@ -4,7 +4,6 @@ import UIKit
 struct ContentView: View {
     @StateObject private var model = WebViewModel()
     @State private var showCookieImport = false
-    @State private var showLogin = false
     @State private var showDebug = false
     @State private var showMenu = false
     // Floating button position as fractions of the screen; default right-middle.
@@ -41,16 +40,12 @@ struct ContentView: View {
                     )
             }
             .confirmationDialog("MuseShell", isPresented: $showMenu, titleVisibility: .hidden) {
-                Button("原生登录") { showLogin = true }
                 Button("导入登录 Cookie") { showCookieImport = true }
                 Button("页面错误（调试）") { showDebug = true }
                 Button("取消", role: .cancel) {}
             }
             .sheet(isPresented: $showCookieImport) {
                 CookieImportView(model: model)
-            }
-            .sheet(isPresented: $showLogin) {
-                LoginView(model: model)
             }
             .sheet(isPresented: $showDebug) {
                 DebugView(model: model)
