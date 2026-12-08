@@ -1,0 +1,72 @@
+// Run the actual page observer and compatibility script in production order.
+// The endpoint and WebSocket are real loopback transports; no production calls.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const http = require('node:http');
+const crypto = require('node:crypto');
+const vm = require('node:vm');
+const path = require('node:path');
+const root = path.join(__dirname, '..');
+const timeout = setTimeout(()=>{console.error('FAIL: session diagnostics exceeded 60 seconds');process.exit(1);},60000);
+const read = name => fs.readFileSync(path.join(root, 'MuseShell', name), 'utf8');
+const embedded = (source, marker) => source.split(marker + ' = #"""')[1].split('"""#')[0];
+async function main() {
+  const secret = 'PRIVATE_CANARY_SESSION_DIAGNOSTIC';
+  const received = [];
+  const server = http.createServer(async (req, res) => {
+    for await (const _ of req) {};
+    received.push(req.url);
+    res.writeHead(req.url.startsWith('/api/hatch/token') ? 403 : 201, {'Content-Type':'application/json'});
+    res.end(JSON.stringify({csrf_token:secret,private:secret}));
+  });
+  server.on('upgrade', (req, socket) => {
+    const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+    socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n');
+    socket.once('data', () => { socket.write(Buffer.from([0x88,0x02,0x03,0xe8])); socket.end(); });
+  });
+  await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const events = [];
+  const bridgeSource = read('LegacyWebKitAuthBridge.swift');
+  const routes = [...bridgeSource.split('static let routes: Set<String> = [')[1].split(']')[0].matchAll(/"([^"]+)"/g)].map(match=>match[1]);
+  const context = {Request,Response,Headers,URL,AbortController,DOMException,Uint8Array,TextDecoder,WebSocket,Proxy,Reflect,btoa,atob,performance,setTimeout,clearTimeout,
+    location:new URL(origin+'/'),fetch,console:{error(){}},webkit:{messageHandlers:{
+      shellAuthDiagnostic:{postMessage(event){events.push(event);}},
+      shellAuthFetch:{async postMessage(message){
+        const response = await fetch(message.url,{method:'POST',headers:message.headers,body:Buffer.from(message.body,'base64')});
+        return {status:response.status,statusText:response.statusText,url:message.url,headers:[...response.headers],body:Buffer.from(await response.arrayBuffer()).toString('base64')};
+      }}
+    }}};
+  context.window=context;context.top=context;vm.createContext(context);
+  const observer = '(function(origin){'+embedded(read('AuthDiagnostics.swift'),'private static let pageObserver')+'})('+JSON.stringify(origin)+');';
+  const bridge = embedded(bridgeSource,'static let fetchScript').replace('__LEGACY_AUTH_ORIGIN__',JSON.stringify(origin)).replace('__LEGACY_AUTH_ROUTES__',JSON.stringify(routes));
+  const webView = read('WebView.swift');
+  const observerFirst = webView.indexOf('source: AuthDiagnostics.pageScript') < webView.indexOf('source: LegacyWebKitAuthBridge.pageScript');
+  for (const script of observerFirst ? [observer,bridge] : [bridge,observer]) vm.runInContext(script,context);
+  const settle = () => new Promise(resolve=>setTimeout(resolve,30));
+  try {
+    const first=await context.fetch(origin+'/api/auth/native/restart',{method:'POST',body:'{}'});
+    assert.equal((await first.json()).csrf_token,secret);
+    await settle();
+    assert.ok(received.includes('/api/auth/native/restart'),'Real request must precede the diagnostic assertion');
+    assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='restart' && e.status===201),'Production installation order must observe a bridged restart response');
+    const denied=await context.fetch(origin+'/api/hatch/token',{method:'POST',body:secret});
+    assert.equal(denied.status,403);assert.equal((await denied.json()).private,secret);
+    await settle();
+    assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.result==='started'),'Token request start must be visible');
+    assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.status===403 && Number.isInteger(e.elapsedMs)),'Token HTTP failure and duration must be visible');
+    context.console.error('[GatewayWS]','Failed to get auth token',{status:403,message:secret,type:'forbidden'});
+    assert.ok(events.some(e=>e.event==='gateway' && e.status===403),'Split Gateway logger arguments must be classified');
+    await new Promise((resolve,reject)=>{
+      const socket=new context.WebSocket(origin.replace('http:','ws:')+'/socket?secret='+secret);
+      socket.addEventListener('open',()=>socket.send(secret));
+      socket.addEventListener('close',resolve,{once:true});
+      socket.addEventListener('error',reject,{once:true});
+    });
+    assert.ok(events.some(e=>e.event==='websocket' && e.result==='opened'),'Real WebSocket open must be visible');
+    assert.ok(events.some(e=>e.event==='websocket' && e.result==='closed' && e.code===1000),'Real WebSocket close must be visible');
+    assert.ok(!JSON.stringify(events).includes(secret),'No body, URL query, WebSocket message or error string may enter events');
+    console.log('PASS: production observer order, token HTTP failure/timing, split Gateway and real WebSocket lifecycle remain private');
+  } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+}
+main().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>clearTimeout(timeout));

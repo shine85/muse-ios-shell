@@ -125,7 +125,7 @@ final class LoopbackHTTPServer {
     }
 
     private static func respond(_ descriptor: Int32, status: Int, headers: [String: String], body: Data) {
-        var head = "HTTP/1.1 \(status) Fixture\r\nContent-Length: \(body.count)\r\nConnection: close\r\n"
+        var head = status == 101 ? "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n" : "HTTP/1.1 \(status) Fixture\r\nContent-Length: \(body.count)\r\nConnection: close\r\n"
         for (name, value) in headers where !["content-length", "connection"].contains(name.lowercased()) {
             head += "\(name): \(value)\r\n"
         }

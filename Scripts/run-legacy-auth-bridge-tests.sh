@@ -20,5 +20,14 @@ for old,new in replacements.items():
     text = text.replace(old,new)
 Path(sys.argv[2]).write_text(text,encoding="utf-8")
 PY
-xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx12.0" -swift-version 5 -parse-as-library -module-cache-path "$output/module-cache" -framework WebKit "$output/LegacyWebKitAuthBridge.swift" "$repo_root/Tests/LoopbackHTTPServer.swift" "$repo_root/Tests/LegacyWebKitAuthBridgeTests.swift" -o "$output/LegacyWebKitAuthBridgeTests"
+python3 - "$repo_root/MuseShell/AuthDiagnostics.swift" "$output/AuthDiagnostics.swift" <<'PY'
+from pathlib import Path
+import sys
+text = Path(sys.argv[1]).read_text(encoding="utf-8-sig")
+for old,new in {'url.scheme == "https"':'url.scheme == fixtureOrigin.scheme', 'url.host == "muse.ai"':'url.host == fixtureOrigin.host'}.items():
+    if text.count(old) != 1: raise SystemExit("Diagnostics fixture adapter mismatch: " + old)
+    text = text.replace(old,new)
+Path(sys.argv[2]).write_text(text,encoding="utf-8")
+PY
+xcrun --sdk macosx swiftc -target "$(uname -m)-apple-macosx12.0" -swift-version 5 -parse-as-library -module-cache-path "$output/module-cache" -framework WebKit "$output/AuthDiagnostics.swift" "$output/LegacyWebKitAuthBridge.swift" "$repo_root/Tests/LoopbackHTTPServer.swift" "$repo_root/Tests/LegacyWebKitAuthBridgeTests.swift" -o "$output/LegacyWebKitAuthBridgeTests"
 "$output/LegacyWebKitAuthBridgeTests"

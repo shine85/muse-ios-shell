@@ -120,12 +120,11 @@ struct AuthDiagnosticsTests {
         }
         let beforeUnwatched = browser.events.count
         _ = try await browser.run("""
-            await fetch('/api/auth/native/send-otp', {method:'POST', body:'{}'});
             await fetch('/api/auth/native/restart-extra', {method:'POST', body:'{}'});
             return true;
             """)
         try await Task.sleep(nanoseconds: 150_000_000)
-        try require(browser.events.count == beforeUnwatched, "Only exact restart/start page requests may be observed")
+        try require(browser.events.count == beforeUnwatched, "Only exact authentication paths may be observed")
         try await foreignOriginMustNotObserve(script: script)
         _ = try await browser.run("window.__shellErrors = [secret]; return true;", arguments: ["secret": secret])
         let pageSummary = try await browser.run("return " + AuthDiagnostics.pageSummaryScript) as? String
@@ -193,11 +192,17 @@ struct AuthDiagnosticsTests {
         poisoned["body"] = secret
         poisoned["unknown"] = secret
         poisoned["error"] = secret
+        poisoned["reason"] = secret
         log.record(poisoned)
         try require(log.events.count == 2 && log.events[1]["status"] as? Int == 403,
                     "Unknown fields must not discard the valid fields of a bounded event")
         let serialized = String(decoding: try JSONSerialization.data(withJSONObject: log.events), as: UTF8.self)
         try require(!serialized.contains(secret) && !serialized.contains("password"), "Native record must discard unknown fields and enum values")
+        let bounded = AuthDiagnostics()
+        bounded.record(["event":"auth_bridge", "stage":"hatch-token", "reason":"timeout", "result":"failed", "elapsedMs":30_000, "code":-1001, "body":secret])
+        bounded.record(["event":"websocket", "result":"closed", "code":1000, "reason":secret, "url":secret])
+        try require(bounded.events[0]["reason"] as? String == "timeout" && bounded.events[0]["elapsedMs"] as? Int == 30_000 && bounded.events[0]["code"] as? Int == -1001, "Timeout diagnostics must retain only numeric duration/code and fixed reason")
+        try require(bounded.events[1]["code"] as? Int == 1000 && bounded.events[1]["reason"] == nil && bounded.events[1]["url"] == nil, "Socket close reasons and URLs must be discarded")
         let history = AuthDiagnostics()
         for status in 200..<270 { history.record(["event": "native_auth", "stage": "restart", "status": status]) }
         try require(history.events.count == 64 && history.events.first?["status"] as? Int == 206 &&

@@ -1,5 +1,6 @@
 import Foundation
 import WebKit
+import CryptoKit
 
 private struct Failure: Error { let message: String }
 private func check(_ condition: @autoclosure () -> Bool, _ message: String) throws {
@@ -9,11 +10,18 @@ private func check(_ condition: @autoclosure () -> Bool, _ message: String) thro
 @main
 struct LegacyWebKitAuthBridgeTests {
     @MainActor static func main() async {
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
+            FileHandle.standardError.write(Data("FAIL: legacy bridge test exceeded 60 seconds\n".utf8)); exit(1)
+        }
         do {
             let server = try LoopbackHTTPServer { request in
                 let path = request.url!.path
+                if path == "/fixture-websocket", let key = request.value(forHTTPHeaderField: "Sec-WebSocket-Key") {
+                    let accept = Data(Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))).base64EncodedString()
+                    return (101, ["Upgrade":"websocket", "Sec-WebSocket-Accept":accept], Data([0x88, 0x02, 0x03, 0xe8]))
+                }
                 if request.httpMethod == "GET" {
-                    return (200, ["Content-Type": "text/html"], Data("<!doctype html><title>fixture</title>".utf8))
+                    return (200, ["Content-Type": "text/html"], Data("<!doctype html><title>fixture</title><script>window.earlyRequest=fetch('/api/auth/check',{method:'POST',body:'{}'}).then(r=>r.status);</script>".utf8))
                 }
                 let headersOK = request.value(forHTTPHeaderField: "Sec-Fetch-Site") == "same-origin" && request.value(forHTTPHeaderField: "Sec-Fetch-Dest") == "empty" && request.value(forHTTPHeaderField: "Sec-Fetch-Mode") == "cors"
                 if !headersOK { return (403, ["Content-Type": "application/json"], Data("{\"error\":\"Forbidden\"}".utf8)) }
@@ -60,6 +68,8 @@ struct LegacyWebKitAuthBridgeTests {
             print("OBSERVED: Darwin real duplicate Set-Cookie field types: \(fieldTypes.joined(separator: ","))")
             let driver = Driver(origin: fixtureOrigin)
             try await driver.load()
+            let earlyStatus = try await driver.run("return await window.earlyRequest;") as? Int
+            try check(earlyStatus == 200, "A real inline document request must survive the actual WK navigation lifecycle")
             let result = try await driver.run("""
                 const first = await fetch('/api/auth/native/restart', {method:'POST',body:'{\"unicode\":\"字节+/=\"}',headers:{'Content-Type':'application/json'}});
                 if (first.status !== 201) return 'missing-metadata:' + first.status;
@@ -87,6 +97,25 @@ struct LegacyWebKitAuthBridgeTests {
                 return 'passed';
                 """) as? String
             try check(result == "passed", "Actual WK/native bridge failed: \(result ?? "missing result")")
+            try await Task.sleep(nanoseconds: 50_000_000)
+            try check(driver.diagnostics.events.contains { $0["event"] as? String == "page_auth" && $0["stage"] as? String == "restart" && $0["status"] as? Int == 201 }, "Actual production script order must retain bridged restart page diagnostics")
+            try check(driver.diagnostics.events.contains { $0["event"] as? String == "auth_bridge" && $0["stage"] as? String == "hatch-token" && $0["status"] as? Int == 403 && $0["result"] as? String == "finished" && $0["elapsedMs"] != nil }, "Native token HTTP failure and completion duration must be observed")
+            try check(driver.diagnostics.events.contains { $0["reason"] as? String == "headers" && $0["result"] as? String == "rejected" }, "Local forbidden-header rejection must be distinct from network failure")
+            try check(driver.diagnostics.events.contains { $0["reason"] as? String == "redirect" && $0["status"] as? Int == 302 }, "Redirect rejection must preserve the observed HTTP status")
+            let ws = try await driver.run("""
+                return await new Promise(resolve => {
+                  const socket = new WebSocket(location.origin.replace('http:', 'ws:') + '/fixture-websocket?token=PRIVATE_CANARY_WEBSOCKET');
+                  const contract = socket instanceof WebSocket && Object.getPrototypeOf(socket) === WebSocket.prototype && WebSocket.CONNECTING === 0 && WebSocket.OPEN === 1 && socket.readyState === WebSocket.CONNECTING;
+                  let opened = false;
+                  socket.onopen = () => { opened = true; };
+                  socket.onclose = event => resolve(contract && opened && event.code === 1000);
+                  socket.onerror = () => resolve(false);
+                });
+                """) as? Bool
+            try check(ws == true, "Actual WK WebSocket constructor, constants, prototype and event handlers must retain their behavior")
+            try await Task.sleep(nanoseconds: 50_000_000)
+            try check(driver.diagnostics.events.contains { $0["event"] as? String == "websocket" && $0["result"] as? String == "opened" }, "Real WK WebSocket open must be recorded")
+            try check(driver.diagnostics.events.contains { $0["event"] as? String == "websocket" && $0["result"] as? String == "closed" && $0["code"] as? Int == 1000 }, "Real WK WebSocket close code must be recorded")
             try check(!server.received.contains { $0.url?.path == "/redirect-target" }, "Redirect must not reach the destination")
             let before = server.received.count
             let blocked = try await driver.run("""
@@ -109,11 +138,16 @@ struct LegacyWebKitAuthBridgeTests {
             try check(cancelled == "rejected", "A navigation generation change must reject the previous document's request")
             let pendingBlocked = try await driver.run("try { await fetch('/api/auth/check',{method:'POST',body:'{}'}); return false; } catch (_) { return true; }") as? Bool
             try check(pendingBlocked == true, "Old document must not submit new requests while navigation is pending")
+            try check(driver.diagnostics.events.contains { $0["reason"] as? String == "document-changed" }, "Navigation cancellation must have a bounded diagnostic reason")
+            try check(driver.diagnostics.events.contains { $0["reason"] as? String == "navigation-pending" }, "Pending-navigation local rejection must have a distinct reason")
             driver.bridge.navigationDidFail()
             let recovered = try await driver.run("return (await fetch('/api/auth/check',{method:'POST',body:'{}'})).status;") as? Int
             try check(recovered == 200, "Failed provisional navigation must not permanently disable the surviving document")
             let cookies = await driver.browser.configuration.websiteDataStore.httpCookieStore.allCookies()
             try check(!cookies.contains { $0.name == "fixture_cancel" }, "Cancelled previous-document response must not write cookies")
+            let summary = try await driver.run("return " + AuthDiagnostics.pageSummaryScript) as? String
+            let export = driver.diagnostics.export(pageSummary: summary, url: fixtureOrigin, build: "1")
+            try check(!export.contains("PRIVATE_CANARY") && !export.contains("fixture_auth") && !export.contains("fixture-only"), "Real WK/native diagnostic export must not include request, Cookie, body or socket URL secrets")
             print("PASS: real WK/native loopback metadata, Cookie rotation/HttpOnly/deletion/omit, bytes, HTTP errors, redirect rejection, Response clone and pre-cancellation")
         } catch {
             let text = (error as? Failure)?.message ?? error.localizedDescription
@@ -125,22 +159,29 @@ struct LegacyWebKitAuthBridgeTests {
 var fixtureOrigin = URL(string: "http://127.0.0.1")!
 
 @MainActor
-private final class Driver: NSObject, WKNavigationDelegate {
+private final class Driver: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
     let browser: WKWebView
-    let bridge = LegacyWebKitAuthBridge(userAgent: "fixture-agent")
+    let diagnostics = AuthDiagnostics()
+    let bridge: LegacyWebKitAuthBridge
     let origin: URL
     init(origin: URL) {
         self.origin = origin
+        bridge = LegacyWebKitAuthBridge(userAgent: "fixture-agent", diagnostics: diagnostics)
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.addUserScript(WKUserScript(source: LegacyWebKitAuthBridge.pageScript(origin: origin), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         configuration.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: LegacyWebKitAuthBridge.handlerName)
+        configuration.userContentController.addUserScript(WKUserScript(source: AuthDiagnostics.pageScript(origin: origin), injectionTime: .atDocumentStart, forMainFrameOnly: true))
         browser = WKWebView(frame: .zero, configuration: configuration)
         super.init()
+        configuration.userContentController.add(self, name: "shellAuthDiagnostic")
         bridge.attach(to: browser)
         browser.navigationDelegate = self
     }
     private var loading: CheckedContinuation<Void, Error>?
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let event = message.body as? [String: Any] { diagnostics.record(event) }
+    }
     func load() async throws {
         try await withCheckedThrowingContinuation { continuation in
             loading = continuation

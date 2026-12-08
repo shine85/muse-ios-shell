@@ -28,7 +28,9 @@ jobs:
           swift --version
 
       - name: Verify legacy authentication fetch contracts
-        run: node Tests/legacy-auth-fetch.test.cjs
+        run: |
+          node Tests/legacy-auth-fetch.test.cjs
+          node Tests/session-diagnostics.test.cjs
 
       - name: Verify legacy authentication bridge in WebKit
         run: bash Scripts/run-legacy-auth-bridge-tests.sh

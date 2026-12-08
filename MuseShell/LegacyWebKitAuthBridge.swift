@@ -24,6 +24,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         #endif
     }
     private weak var webView: WKWebView?
+    private weak var diagnostics: AuthDiagnostics?
     private var generation = UUID()
     private var navigationPending = false
     private var jobs: [String: Task<Void, Never>] = [:]
@@ -37,7 +38,20 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         "x-hatch-activation-source", "x-hatch-auth-check-id", "x-hatch-session-refreshed"
     ]
 
-    init(userAgent: String) { self.userAgent = userAgent }
+    init(userAgent: String, diagnostics: AuthDiagnostics? = nil) {
+        self.userAgent = userAgent
+        self.diagnostics = diagnostics
+    }
+
+    private func trace(_ url: URL?, result: String, reason: String? = nil, started: TimeInterval? = nil, status: Int? = nil, code: Int? = nil) {
+        var event: [String: Any] = ["event": "auth_bridge", "route": AuthDiagnostics.safeRoute(url),
+                                   "stage": AuthDiagnostics.requestStage(url), "result": result]
+        if let reason { event["reason"] = reason }
+        if let status { event["status"] = status }
+        if let code { event["code"] = code }
+        if let started { event["elapsedMs"] = min(120_000, max(0, Int((ProcessInfo.processInfo.systemUptime - started) * 1000))) }
+        diagnostics?.record(event)
+    }
 
     func attach(to webView: WKWebView) { self.webView = webView }
 
@@ -72,27 +86,35 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
               securityOrigin.host == "muse.ai", [0, 443].contains(securityOrigin.port),
               let body = message.body as? [String: Any], let id = body["id"] as? String,
               UUID(uuidString: id) != nil else {
+            trace(nil, result: "rejected", reason: "context")
             replyHandler(nil, "Authentication compatibility request rejected"); return
         }
         if body["action"] as? String == "cancel" {
             jobs[id]?.cancel(); replyHandler(NSNull(), nil); return
         }
-        guard !navigationPending, body["action"] as? String == "fetch", jobs[id] == nil, jobs.count < 16,
-              let urlText = body["url"] as? String, let url = URL(string: urlText),
+        let diagnosticURL = (body["url"] as? String).flatMap(URL.init(string:))
+        func reject(_ reason: String) { trace(diagnosticURL, result: "rejected", reason: reason); replyHandler(nil, "Unsupported authentication compatibility request") }
+        guard !navigationPending else { reject("navigation-pending"); return }
+        guard body["action"] as? String == "fetch" else { reject("invalid-request"); return }
+        guard jobs[id] == nil else { reject("duplicate-id"); return }
+        guard jobs.count < 16 else { reject("queue-limit"); return }
+        guard let urlText = body["url"] as? String, let url = URL(string: urlText),
               Self.sameOrigin(url), url.user == nil, url.password == nil,
               Self.routes.contains(url.path), URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath == url.path,
-              url.query == nil, url.fragment == nil, body["method"] as? String == "POST",
-              let credentials = body["credentials"] as? String, ["same-origin", "include", "omit"].contains(credentials),
-              let headers = body["headers"] as? [String: String], headers.count <= 24,
-              headers.allSatisfy({ Self.headerNames.contains($0.key.lowercased()) && $0.value.utf8.count <= 8192 && !$0.value.contains("\r") && !$0.value.contains("\n") }),
-              let encoded = body["body"] as? String, encoded.utf8.count <= Self.requestLimit * 4 / 3 + 4,
-              let bytes = Data(base64Encoded: encoded), bytes.count <= Self.requestLimit else {
-            replyHandler(nil, "Unsupported authentication compatibility request"); return
-        }
+              url.query == nil, url.fragment == nil else { reject("route"); return }
+        guard body["method"] as? String == "POST" else { reject("method"); return }
+        guard let credentials = body["credentials"] as? String, ["same-origin", "include", "omit"].contains(credentials) else { reject("options"); return }
+        guard let headers = body["headers"] as? [String: String], headers.count <= 24,
+              headers.allSatisfy({ Self.headerNames.contains($0.key.lowercased()) && $0.value.utf8.count <= 8192 && !$0.value.contains("\r") && !$0.value.contains("\n") }) else { reject("headers"); return }
+        guard let encoded = body["body"] as? String, encoded.utf8.count <= Self.requestLimit * 4 / 3 + 4,
+              let bytes = Data(base64Encoded: encoded), bytes.count <= Self.requestLimit else { reject("body"); return }
         let currentGeneration = generation
+        let started = ProcessInfo.processInfo.systemUptime
+        trace(url, result: "started")
         jobs[id] = Task { [weak self, weak webView] in
             guard let self, let webView else { replyHandler(nil, "Authentication page closed"); return }
             defer { if self.generation == currentGeneration { self.jobs[id] = nil } }
+            var observedStatus: Int?
             do {
                 var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: self.timeout)
                 request.httpMethod = "POST"; request.httpBody = bytes
@@ -118,6 +140,8 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
                 let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
                 defer { session.invalidateAndCancel() }
                 let (stream, response) = try await session.bytes(for: request)
+                observedStatus = (response as? HTTPURLResponse)?.statusCode
+                self.trace(url, result: "headers", started: started, status: observedStatus)
                 guard let http = response as? HTTPURLResponse, http.url == url, !(300..<400).contains(http.statusCode) else { throw URLError(.badServerResponse) }
                 var data = Data()
                 for try await byte in stream {
@@ -144,8 +168,19 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
                 guard self.generation == currentGeneration else { throw CancellationError() }
                 let hidden: Set<String> = ["set-cookie", "set-cookie2", "content-encoding", "content-length", "connection", "transfer-encoding", "keep-alive", "proxy-authenticate", "proxy-authorization", "trailer", "upgrade"]
                 let exposed = responseHeaders.filter { !hidden.contains($0.key.lowercased()) }.map { [$0.key, $0.value] }
+                self.trace(url, result: "finished", started: started, status: http.statusCode)
                 replyHandler(["status": http.statusCode, "statusText": "", "url": url.absoluteString, "headers": exposed, "body": data.base64EncodedString()], nil)
             } catch {
+                let failure = error as NSError
+                let code = failure.domain == NSURLErrorDomain ? failure.code : nil
+                let reason: String
+                if self.generation != currentGeneration { reason = "document-changed" }
+                else if Task.isCancelled || error is CancellationError || code == NSURLErrorCancelled { reason = "cancelled" }
+                else if let status = observedStatus, (300..<400).contains(status) { reason = "redirect" }
+                else if code == NSURLErrorTimedOut { reason = "timeout" }
+                else if code == NSURLErrorDataLengthExceedsMaximum { reason = "response-limit" }
+                else { reason = "network" }
+                self.trace(url, result: "failed", reason: reason, started: started, status: observedStatus, code: code)
                 replyHandler(nil, Task.isCancelled ? "Authentication request cancelled" : "Authentication compatibility transport failed")
             }
         }
@@ -262,6 +297,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
           }).catch(function() { finish(request.signal.aborted ? abortError() : new TypeError('Authentication compatibility request failed')); });
         });
       };
+      window.__shellCompatibilityFetch = window.fetch;
     })();
     """#
 }

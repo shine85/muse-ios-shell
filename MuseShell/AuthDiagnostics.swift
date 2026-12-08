@@ -10,15 +10,16 @@ final class AuthDiagnostics {
     private static let byteLimit = 16_384
     private static let types: Set<String> = ["absent", "null", "string", "empty-string", "array", "object", "number", "boolean"]
     private static let labels: [String: Set<String>] = [
-        "event": ["page_auth", "native_auth", "navigation", "gateway", "handoff"],
-        "stage": ["restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "bootstrap", "return", "unknown"],
+        "event": ["page_auth", "native_auth", "auth_bridge", "websocket", "navigation", "gateway", "handoff"],
+        "stage": ["restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "bootstrap", "return", "unknown"],
         "method": ["GET", "POST", "other"],
-        "route": ["muse-root", "muse-login", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "meta-bootstrap", "other", "none"],
+        "route": ["muse-root", "muse-login", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "meta-bootstrap", "other", "none"],
         "mime": ["json", "html", "text", "other", "missing"],
         "format": ["object", "array", "null", "string", "number", "boolean", "invalid-json", "html", "empty", "too-large", "unavailable"],
         "csrf": types,
         "flow": ["new", "started", "existing", "other", "absent"],
-        "result": ["response", "network-error", "submitted", "failed", "started", "finished"],
+        "result": ["response", "headers", "network-error", "submitted", "failed", "started", "finished", "rejected", "connecting", "opened", "closed"],
+        "reason": ["context", "navigation-pending", "invalid-request", "queue-limit", "duplicate-id", "route", "method", "options", "headers", "body", "redirect", "response-limit", "document-changed", "cancelled", "timeout", "network"],
         "error": ["TypeError", "AbortError", "NetworkError", "SecurityError", "SyntaxError", "other"],
         "statusType": types, "typeType": types, "messageType": types,
         "category": ["network", "unauthorized", "forbidden", "timeout", "other"]
@@ -32,10 +33,10 @@ final class AuthDiagnostics {
         for (key, values) in Self.labels {
             if let value = event[key] as? String, values.contains(value) { safe[key] = value }
         }
-        for key in ["status", "code"] {
+        for key in ["status", "code", "elapsedMs"] {
             if let value = event[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
                value.doubleValue == Double(value.intValue),
-               (key == "status" ? (0...599).contains(value.intValue) : (-100_000...100_000).contains(value.intValue)) {
+               (key == "status" ? (0...599).contains(value.intValue) : key == "elapsedMs" ? (0...120_000).contains(value.intValue) : (-100_000...100_000).contains(value.intValue)) {
                 safe[key] = value.intValue
             }
         }
@@ -47,19 +48,22 @@ final class AuthDiagnostics {
     }
 
     static let pageSummaryScript = """
-    JSON.stringify({ready: ['loading','interactive','complete'].includes(document.readyState) ? document.readyState : 'unknown', legacyErrorCount: Array.isArray(window.__shellErrors) ? Math.min(window.__shellErrors.length, 999) : 0})
+    JSON.stringify({ready: ['loading','interactive','complete'].includes(document.readyState) ? document.readyState : 'unknown', legacyErrorCount: Array.isArray(window.__shellErrors) ? Math.min(window.__shellErrors.length, 999) : 0, fetchObserverActive: window.fetch === window.__shellDiagnosticFetch, compatibilityBridgeInstalled: typeof window.__shellCompatibilityFetch === 'function', websocketObserverActive: window.WebSocket === window.__shellDiagnosticWebSocket})
     """
 
     func export(pageSummary: String?, url: URL?, build: String) -> String {
         let page = pageSummary?.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
         let ready = page?["ready"] as? String ?? "unknown"
         let count = page?["legacyErrorCount"] as? Int ?? 0
-        let report: [String: Any] = [
+        var report: [String: Any] = [
             "ready": ["loading", "interactive", "complete"].contains(ready) ? ready : "unknown",
             "legacyErrorCount": min(max(count, 0), 999), "route": Self.safeRoute(url),
             "build": build.count <= 30 && build.allSatisfy { $0.isNumber || $0 == "." } ? build : "unknown",
-            "authDiagnostics": events
+            "diagnosticsVersion": 2, "authDiagnostics": events
         ]
+        for key in ["fetchObserverActive", "compatibilityBridgeInstalled", "websocketObserverActive"] {
+            if let value = page?[key] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() { report[key] = value.boolValue }
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) else {
             return "诊断序列化失败"
         }
@@ -81,8 +85,18 @@ final class AuthDiagnostics {
         case "/api/auth/native/confirm-otp": return "native-confirm-otp"
         case "/api/auth/native/confirm-password": return "native-confirm-password"
         case "/api/auth/native/two-factor": return "native-two-factor"
+        case "/api/hatch/token": return "hatch-token"
+        case "/api/auth/check": return "auth-check"
+        case "/api/auth/save-account": return "save-account"
+        case "/api/hatch/stateful-sharing": return "stateful-sharing"
         default: return "other"
         }
+    }
+
+    static func requestStage(_ url: URL?) -> String {
+        let route = safeRoute(url)
+        let stage = route.hasPrefix("native-") ? String(route.dropFirst(7)) : route
+        return labels["stage"]!.contains(stage) ? stage : "unknown"
     }
 
     static func responseEvent(stage: String, response: HTTPURLResponse, data: Data? = nil) -> [String: Any] {
@@ -154,6 +168,8 @@ final class AuthDiagnostics {
         if (url.origin !== origin) return 'other';
         if (url.pathname === '/api/auth/native/restart') return 'native-restart';
         if (url.pathname === '/api/auth/native/start') return 'native-start';
+        const routes = {'/api/auth/native/send-otp':'native-send-otp','/api/auth/native/confirm-otp':'native-confirm-otp','/api/auth/native/confirm-password':'native-confirm-password','/api/auth/native/two-factor':'native-two-factor','/api/hatch/token':'hatch-token','/api/auth/check':'auth-check','/api/auth/save-account':'save-account','/api/hatch/stateful-sharing':'stateful-sharing'};
+        return routes[url.pathname] || 'other';
       } catch (_) {}
       return 'other';
     };
@@ -171,6 +187,7 @@ final class AuthDiagnostics {
       event.mime = mime(response.headers.get('Content-Type'));
       event.result = 'response';
       send(Object.assign({}, event));
+      if (event.stage !== 'restart' && event.stage !== 'start') return;
       let reader;
       try {
         reader = response.clone().body.getReader();
@@ -211,10 +228,13 @@ final class AuthDiagnostics {
       try {
         const input = arguments[0], options = arguments[1];
         const label = route(typeof input === 'string' || input instanceof URL ? input : input.url);
-        if (label !== 'native-restart' && label !== 'native-start') return promise;
+        if (label === 'other') return promise;
         const method = String(options && options.method || input && input.method || 'GET').toUpperCase();
-        const base = {event:'page_auth',stage:label === 'native-restart' ? 'restart' : 'start',method:['GET','POST'].includes(method) ? method : 'other'};
-        promise.then(function(response) { return inspect(response, base); }, function(error) {
+        const started = performance.now();
+        const base = {event:'page_auth',stage:label.replace(/^native-/,''),route:label,method:['GET','POST'].includes(method) ? method : 'other',result:'started'};
+        send(Object.assign({},base));
+        promise.then(function(response) { base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started))); return inspect(response, base); }, function(error) {
+          base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started)));
           base.result = 'network-error';
           base.error = error && ['TypeError','AbortError','NetworkError','SecurityError','SyntaxError'].includes(error.name) ? error.name : 'other';
           send(base);
@@ -222,11 +242,25 @@ final class AuthDiagnostics {
       } catch (_) {}
       return promise;
     };
+    window.__shellDiagnosticFetch = window.fetch;
+    if (typeof window.WebSocket === 'function') {
+      const OriginalWebSocket = window.WebSocket;
+      window.WebSocket = new Proxy(OriginalWebSocket, {construct:function(target,args,newTarget) {
+        const socket = Reflect.construct(target,args,newTarget);
+        send({event:'websocket',result:'connecting'});
+        socket.addEventListener('open',function() { send({event:'websocket',result:'opened'}); });
+        socket.addEventListener('error',function() { send({event:'websocket',result:'network-error'}); });
+        socket.addEventListener('close',function(event) { send({event:'websocket',result:'closed',code:event.code}); });
+        return socket;
+      }});
+      window.__shellDiagnosticWebSocket = window.WebSocket;
+    }
     const originalError = console.error;
     console.error = function() {
       try {
-        if (arguments[0] === '[GatewayWS] Failed to get auth token') {
-          const detail = arguments[1];
+        const split = arguments[0] === '[GatewayWS]' && arguments[1] === 'Failed to get auth token';
+        if (arguments[0] === '[GatewayWS] Failed to get auth token' || split) {
+          const detail = arguments[split ? 2 : 1];
           const object = detail && typeof detail === 'object' ? detail : {};
           const event = {event:'gateway',statusType:type(object.status),typeType:type(object.type),messageType:type(object.message)};
           if (Number.isInteger(object.status) && object.status >= 0 && object.status <= 599) event.status = object.status;

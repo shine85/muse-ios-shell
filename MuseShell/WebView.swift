@@ -909,9 +909,6 @@ struct WebView: UIViewRepresentable {
         """
         let errorScript = WKUserScript(source: errorHook, injectionTime: .atDocumentStart, forMainFrameOnly: false)
         config.userContentController.addUserScript(errorScript)
-        let authScript = WKUserScript(source: AuthDiagnostics.pageScript(origin: URL(string: "https://muse.ai")!),
-                                      injectionTime: .atDocumentStart, forMainFrameOnly: true)
-        config.userContentController.addUserScript(authScript)
 
         config.userContentController.add(context.coordinator, name: "shellDebug")
         config.userContentController.add(context.coordinator, name: "shellDownload")
@@ -1309,12 +1306,15 @@ struct WebView: UIViewRepresentable {
         // Present as Mobile Safari so web login flows don't treat the shell as an unsupported webview.
         webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
         if LegacyWebKitAuthBridge.isNeeded {
-            let bridge = LegacyWebKitAuthBridge(userAgent: webView.customUserAgent!)
+            let bridge = LegacyWebKitAuthBridge(userAgent: webView.customUserAgent!, diagnostics: model.authDiagnostics)
             bridge.attach(to: webView)
             config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: LegacyWebKitAuthBridge.handlerName)
             config.userContentController.addUserScript(WKUserScript(source: LegacyWebKitAuthBridge.pageScript(origin: LegacyWebKitAuthBridge.origin), injectionTime: .atDocumentStart, forMainFrameOnly: true))
             context.coordinator.authCompatibility = bridge
         }
+        let authScript = WKUserScript(source: AuthDiagnostics.pageScript(origin: URL(string: "https://muse.ai")!),
+                                      injectionTime: .atDocumentStart, forMainFrameOnly: true)
+        config.userContentController.addUserScript(authScript)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = false
