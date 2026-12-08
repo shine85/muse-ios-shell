@@ -11,9 +11,9 @@ final class AuthDiagnostics {
     private static let types: Set<String> = ["absent", "null", "string", "empty-string", "array", "object", "number", "boolean"]
     private static let labels: [String: Set<String>] = [
         "event": ["page_auth", "native_auth", "auth_bridge", "websocket", "navigation", "gateway", "handoff"],
-        "stage": ["restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "bootstrap", "return", "unknown"],
+        "stage": ["restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "bootstrap", "return", "unknown"],
         "method": ["GET", "POST", "other"],
-        "route": ["muse-root", "muse-login", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "meta-bootstrap", "other", "none"],
+        "route": ["muse-root", "muse-login", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "meta-bootstrap", "other", "none"],
         "mime": ["json", "html", "text", "other", "missing"],
         "format": ["object", "array", "null", "string", "number", "boolean", "invalid-json", "html", "empty", "too-large", "unavailable"],
         "csrf": types,
@@ -89,6 +89,7 @@ final class AuthDiagnostics {
         case "/api/auth/check": return "auth-check"
         case "/api/auth/save-account": return "save-account"
         case "/api/hatch/stateful-sharing": return "stateful-sharing"
+        case "/api/hatch/vm/wake": return "vm-wake"
         default: return "other"
         }
     }
@@ -168,7 +169,7 @@ final class AuthDiagnostics {
         if (url.origin !== origin) return 'other';
         if (url.pathname === '/api/auth/native/restart') return 'native-restart';
         if (url.pathname === '/api/auth/native/start') return 'native-start';
-        const routes = {'/api/auth/native/send-otp':'native-send-otp','/api/auth/native/confirm-otp':'native-confirm-otp','/api/auth/native/confirm-password':'native-confirm-password','/api/auth/native/two-factor':'native-two-factor','/api/hatch/token':'hatch-token','/api/auth/check':'auth-check','/api/auth/save-account':'save-account','/api/hatch/stateful-sharing':'stateful-sharing'};
+        const routes = {'/api/auth/native/send-otp':'native-send-otp','/api/auth/native/confirm-otp':'native-confirm-otp','/api/auth/native/confirm-password':'native-confirm-password','/api/auth/native/two-factor':'native-two-factor','/api/hatch/token':'hatch-token','/api/auth/check':'auth-check','/api/auth/save-account':'save-account','/api/hatch/stateful-sharing':'stateful-sharing','/api/hatch/vm/wake':'vm-wake'};
         return routes[url.pathname] || 'other';
       } catch (_) {}
       return 'other';

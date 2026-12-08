@@ -36,7 +36,13 @@ struct LegacyWebKitAuthBridgeTests {
                     return (200, ["Content-Type": "application/json"], body)
                 }
                 if path == "/api/hatch/token" {
+                    if String(data: request.httpBody ?? Data(), encoding: .utf8) == "vm-mismatch" {
+                        return (401, ["Content-Type":"application/json"], Data("{\"code\":\"hatch_vm_auth_no_match\"}".utf8))
+                    }
                     return (403, ["Content-Type": "application/json", "Set-Cookie": "fixture_auth=; Max-Age=0; Path=/; HttpOnly"], Data("{\"error\":\"fixture-denied\"}".utf8))
+                }
+                if path == "/api/hatch/vm/wake" {
+                    return (200, ["Content-Type":"application/json"], try JSONSerialization.data(withJSONObject: ["accepted":true, "body":String(data:request.httpBody ?? Data(), encoding:.utf8) ?? ""]))
                 }
                 if path == "/api/auth/native/start" { return (302, ["Location": "/redirect-target"], Data()) }
                 // Distinct casing writes real repeated HTTP fields on the wire.
@@ -70,6 +76,26 @@ struct LegacyWebKitAuthBridgeTests {
             try await driver.load()
             let earlyStatus = try await driver.run("return await window.earlyRequest;") as? Int
             try check(earlyStatus == 200, "A real inline document request must survive the actual WK navigation lifecycle")
+            let wake = try await driver.run("""
+                const body = '{"fixture":"字节+/=","attempt":1}';
+                const response = await fetch('/api/hatch/vm/wake',{method:'POST',headers:{'Content-Type':'application/json'},body});
+                const result = await response.json();
+                return {status:response.status,preserved:result.accepted === true && result.body === body};
+                """) as? [String: Any]
+            #if LEGACY_VM_WAKE_ROUTES
+            if wake?["status"] as? Int == 403 {
+                FileHandle.standardError.write(Data("FAIL[EXPECTED_VM_WAKE_METADATA_GAP]: previous exact route set leaves real WK wake POST without compatibility metadata (exit 42)\n".utf8)); exit(42)
+            }
+            #endif
+            try check(wake?["status"] as? Int == 200 && wake?["preserved"] as? Bool == true, "Actual WK wake request must receive metadata and preserve its bytes")
+            let tokenFailure = try await driver.run("""
+                const response = await fetch('/api/hatch/token',{method:'POST',body:'vm-mismatch'});
+                return {status:response.status,code:(await response.json()).code};
+                """) as? [String: Any]
+            try check(tokenFailure?["status"] as? Int == 401 && tokenFailure?["code"] as? String == "hatch_vm_auth_no_match", "Wake compatibility must not hide the following token401 or change VM selection")
+            try check(server.received.filter { $0.httpMethod == "POST" && $0.url?.path == "/api/hatch/vm/wake" }.count == 1, "A token failure must not cause the shell to replay wake")
+            try await Task.sleep(nanoseconds: 50_000_000)
+            try check(driver.diagnostics.events.contains { $0["event"] as? String == "auth_bridge" && $0["stage"] as? String == "vm-wake" && $0["result"] as? String == "finished" && $0["status"] as? Int == 200 }, "Native wake completion must carry only the fixed diagnostic route")
             let result = try await driver.run("""
                 const first = await fetch('/api/auth/native/restart', {method:'POST',body:'{\"unicode\":\"字节+/=\"}',headers:{'Content-Type':'application/json'}});
                 if (first.status !== 201) return 'missing-metadata:' + first.status;

@@ -13,7 +13,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         "/api/auth/native/send-otp", "/api/auth/native/confirm-otp",
         "/api/auth/native/confirm-password", "/api/auth/native/two-factor",
         "/api/hatch/token", "/api/auth/check", "/api/auth/save-account",
-        "/api/hatch/stateful-sharing"
+        "/api/hatch/stateful-sharing", "/api/hatch/vm/wake"
     ]
     static var isNeeded: Bool {
         #if os(iOS) && !LEGACY_AUTH_FETCH_DISABLED
