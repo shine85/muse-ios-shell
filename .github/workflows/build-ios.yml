@@ -17,6 +17,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
 
       - name: Select Xcode
         run: |
@@ -27,6 +30,30 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+
+      - name: Verify legacy authentication fetch contracts
+        run: |
+          node Tests/legacy-auth-fetch.test.cjs
+          node Tests/session-diagnostics.test.cjs
+          node Tests/legacy-wake-fetch.test.cjs
+
+      - name: Reproduce missing native VM wake transport
+        run: bash Scripts/run-legacy-auth-bridge-tests.sh --legacy-wake --expect-failure
+
+      - name: Verify legacy authentication bridge in WebKit
+        run: bash Scripts/run-legacy-auth-bridge-tests.sh
+
+      - name: Reproduce legacy post-login defect
+        run: bash Scripts/run-postlogin-tests.sh --legacy --expect-failure
+
+      - name: Verify post-login browser continuation
+        run: bash Scripts/run-postlogin-tests.sh
+
+      - name: Reproduce missing authentication diagnostics
+        run: bash Scripts/run-auth-diagnostics-tests.sh --legacy --expect-failure
+
+      - name: Verify bounded authentication diagnostics
+        run: bash Scripts/run-auth-diagnostics-tests.sh
 
       - name: Install XcodeGen
         run: brew install xcodegen
@@ -66,12 +93,9 @@ jobs:
           path: build/MuseShell-unsigned.ipa
           if-no-files-found: error
 
-      - name: Publish IPA to Releases (keep latest 3)
+      - name: Publish IPA to Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="build-${{ github.run_number }}"
-          gh release create "$TAG" build/MuseShell-unsigned.ipa --title "MuseShell build ${{ github.run_number }}" --notes "Auto build from ${{ github.sha }}"
-          gh release list --limit 100 --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[3:] | .[].tagName' | while read -r old; do
-            [ -n "$old" ] && gh release delete "$old" --yes --cleanup-tag || true
-          done
+          gh release create "$TAG" build/MuseShell-unsigned.ipa --target "$GITHUB_SHA" --title "MuseShell build ${{ github.run_number }}" --notes "Auto build from ${{ github.sha }}"
