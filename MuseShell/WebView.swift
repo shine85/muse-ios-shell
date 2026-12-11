@@ -7,12 +7,32 @@ final class WebViewModel: ObservableObject {
     @Published var isLoading: Bool = true
     @Published var progress: Double = 0
     @Published var errorMessage: String?
-    @Published var shareURL: URL?
+    @Published private(set) var shareURL: URL?
+    private var pendingShares: [URL] = []
+    @Published var fileError: String?
+    let pdfPreview = PDFPreviewStore()
+    let documentPreview = DocumentPreviewStore()
     @Published var debugText: String = "点「扫描脚本语法」开始"
 
     weak var webView: WKWebView?
     fileprivate var loginHandoff: BrowserLoginHandoff?
     let authDiagnostics = AuthDiagnostics()
+
+    func enqueueShare(_ url: URL) {
+        if shareURL == nil { shareURL = url }
+        else { pendingShares.append(url) }
+    }
+
+    func finishShare(_ url: URL) {
+        guard shareURL == url else { return }
+        shareURL = pendingShares.isEmpty ? nil : pendingShares.removeFirst()
+        documentPreview.finishShare(url)
+    }
+
+    func shareDocument(_ id: UUID) {
+        guard let url = documentPreview.retainForShare(id) else { fileError = "附件尚未获取完成，暂时无法分享。"; return }
+        enqueueShare(url)
+    }
 
     func completeNativeLogin(_ request: BrowserLoginHandoff.Request, client: AuthClient) async throws {
         guard loginHandoff == nil else { throw AuthClient.AuthError.message("网页认证正在交接，请稍候") }
@@ -698,124 +718,6 @@ struct WebView: UIViewRepresentable {
                   iCount++;
                 }
               }
-              var frames = document.querySelectorAll('iframe');
-              if (frames.length && !window.__shellFrameLogged) {
-                window.__shellFrameLogged = true;
-                var fInfo = [];
-                for (var fj = 0; fj < frames.length; fj++) {
-                  var fsrc = frames[fj].getAttribute('src') || '';
-                  var facc = 'no';
-                  try { facc = frames[fj].contentDocument ? 'yes' : 'null'; } catch (e) { facc = 'xorigin'; }
-                  fInfo.push('src=' + fsrc.slice(0, 60) + ' access=' + facc + ' w=' + frames[fj].clientWidth);
-                }
-                (window.__shellErrors = window.__shellErrors || []).push('shell: iframes: ' + fInfo.join(' | '));
-                setTimeout(function() {
-                  var fr2 = document.querySelectorAll('iframe');
-                  var info2 = [];
-                  for (var fk = 0; fk < fr2.length; fk++) {
-                    var rr = fr2[fk].getBoundingClientRect();
-                    var cs2 = getComputedStyle(fr2[fk]);
-                    info2.push('sandbox=' + fr2[fk].getAttribute('sandbox') + ' rect=[' + Math.round(rr.x) + ',' + Math.round(rr.y) + ',' + Math.round(rr.width) + ',' + Math.round(rr.height) + '] client=' + fr2[fk].clientWidth + 'x' + fr2[fk].clientHeight + ' scaled=' + (fr2[fk].dataset.shellScaled || 'no') + ' transform=' + cs2.transform + ' parent=' + (fr2[fk].parentElement ? fr2[fk].parentElement.tagName + '.' + String(fr2[fk].parentElement.className || '').slice(0, 40) : 'none'));
-                  }
-                  (window.__shellErrors = window.__shellErrors || []).push('shell: iframes+2s: ' + info2.join(' | '));
-                }, 2000);
-              }
-              for (var fi = 0; fi < frames.length; fi++) {
-                var fcw = frames[fi].clientWidth;
-                var visibleW = window.innerWidth;
-                var fPar = frames[fi].parentElement;
-                if (fPar && fPar.clientWidth > 0) visibleW = Math.min(visibleW, fPar.clientWidth);
-                var fHandled = false;
-                var fWhy = 'nodoc';
-                if (fcw > visibleW + 4) {
-                  var tScale = visibleW / fcw;
-                  var tH = frames[fi].clientHeight;
-                  var tWant = 'scale(' + tScale.toFixed(3) + ')';
-                  if (frames[fi].style.transform !== tWant) {
-                    frames[fi].style.transform = tWant;
-                    frames[fi].style.transformOrigin = 'top left';
-                    if (tH > 0) frames[fi].style.marginBottom = (-Math.round(tH * (1 - tScale))) + 'px';
-                  }
-                  fWhy = 'transform scale=' + tScale.toFixed(3);
-                  fHandled = true;
-                }
-                try {
-                  var fdoc = frames[fi].contentDocument;
-                  if (!fHandled && fdoc && fdoc.body) {
-                    var contentW = Math.max(fdoc.body.scrollWidth, fdoc.documentElement ? fdoc.documentElement.scrollWidth : 0);
-                    if (!fdoc.body.style.zoom) {
-                      var desc = fdoc.body.querySelectorAll('*');
-                      for (var di = 0; di < desc.length; di++) {
-                        var dr = desc[di].getBoundingClientRect();
-                        if (dr.right > contentW) contentW = Math.round(dr.right);
-                      }
-                    }
-                    var contentH = Math.max(fdoc.body.scrollHeight, fdoc.documentElement ? fdoc.documentElement.scrollHeight : 0);
-                    if (!frames[fi].dataset.shellLoadHook) {
-                      frames[fi].dataset.shellLoadHook = '1';
-                      frames[fi].addEventListener('load', function() { setTimeout(fix, 50); });
-                    }
-                    fWhy = 'contentW=' + contentW + ' contentH=' + contentH + ' bodyZoom=' + (fdoc.body.style.zoom || 'none');
-                    if (contentW > visibleW + 4 && !fdoc.body.style.zoom) {
-                      var fz = visibleW / contentW;
-                      fdoc.body.style.zoom = fz.toFixed(3);
-                      frames[fi].style.width = visibleW + 'px';
-                      if (contentH > 0) frames[fi].style.height = Math.round(contentH * fz) + 'px';
-                      fWhy += ' -> zoomed+resized';
-                    }
-                    fHandled = true;
-                  }
-                } catch (e) { fWhy = 'xorigin'; }
-                var fKey = fcw + '/' + visibleW + '/' + fWhy;
-                if (frames[fi].dataset.shellKey !== fKey) {
-                  frames[fi].dataset.shellKey = fKey;
-                  (window.__shellErrors = window.__shellErrors || []).push('shell: frame[' + fi + '] fcw=' + fcw + ' visibleW=' + visibleW + ' ' + fWhy);
-                }
-                if (!fHandled && fcw >= 100 && !frames[fi].dataset.shellScaled) {
-                  frames[fi].dataset.shellScaled = '1';
-                  var fLayoutW = 1024;
-                  var fScale = fcw / fLayoutW;
-                  var fch = frames[fi].clientHeight;
-                  frames[fi].style.width = fLayoutW + 'px';
-                  if (fch > 0) frames[fi].style.height = Math.round(fch / fScale) + 'px';
-                  frames[fi].style.transform = 'scale(' + fScale.toFixed(3) + ')';
-                  frames[fi].style.transformOrigin = 'top left';
-                  (window.__shellErrors = window.__shellErrors || []).push('shell: iframe xorigin fit fcw=' + fcw + ' layoutW=' + fLayoutW + ' scale=' + fScale.toFixed(3));
-                }
-              }
-              var viewers = document.querySelectorAll('[class*="viewer"], [class*="preview"], [class*="artifact"], [data-testid*="artifact"], [data-testid*="preview"]');
-              for (var vi = 0; vi < viewers.length; vi++) {
-                var vw = viewers[vi];
-                if (vw.style.zoom) continue;
-                var vr = vw.getBoundingClientRect();
-                if (vr.width < window.innerWidth * 0.8 || vr.height < 300) continue;
-                var vMax = Math.max(vw.scrollWidth, vw.offsetWidth);
-                var vDesc = vw.querySelectorAll('*');
-                for (var vj = 0; vj < vDesc.length && vj < 300; vj++) {
-                  var vrr = vDesc[vj].getBoundingClientRect();
-                  if (vrr.right > vMax) vMax = vrr.right;
-                }
-                if (vMax > window.innerWidth + 4) {
-                  vw.style.zoom = (window.innerWidth / vMax).toFixed(3);
-                }
-              }
-              var dialogs = document.querySelectorAll('[role="dialog"], [data-slot="dialog-content"], [data-slot="sheet-content"], [data-slot="drawer-content"]');
-              for (var di = 0; di < dialogs.length; di++) {
-                var dlg = dialogs[di];
-                if (dlg.style.zoom) continue;
-                var dw = Math.max(dlg.offsetWidth, dlg.scrollWidth);
-                var fc = dlg.firstElementChild;
-                if (fc) dw = Math.max(dw, fc.scrollWidth, fc.offsetWidth);
-                var maxRight = dw;
-                var desc = dlg.querySelectorAll('*');
-                for (var dj = 0; dj < desc.length && dj < 300; dj++) {
-                  var r = desc[dj].getBoundingClientRect();
-                  if (r.right > maxRight) maxRight = r.right;
-                }
-                if (maxRight > window.innerWidth + 4) {
-                  dlg.style.zoom = (window.innerWidth / maxRight).toFixed(3);
-                }
-              }
               var dOpen = dockOpen();
               if (window.__shellDockState === undefined) window.__shellDockState = dOpen;
               if (dOpen !== window.__shellDockState) {
@@ -854,27 +756,6 @@ struct WebView: UIViewRepresentable {
           }
           window.addEventListener('scroll', pinHeader, { passive: true });
           if (window.visualViewport) window.visualViewport.addEventListener('scroll', pinHeader);
-          document.addEventListener('click', function(e) {
-            try {
-              var a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
-              if (!a) return;
-              var href = a.getAttribute('href') || '';
-              (window.__shellErrors = window.__shellErrors || []).push('shell: download click href=' + href.slice(0, 60) + ' name=' + (a.getAttribute('download') || ''));
-              if (href.indexOf('blob:') !== 0) return;
-              e.preventDefault();
-              e.stopPropagation();
-              var name = a.getAttribute('download') || 'download';
-              fetch(href).then(function(r) { return r.blob(); }).then(function(b) {
-                var reader = new FileReader();
-                reader.onload = function() {
-                  var dataUrl = String(reader.result || '');
-                  var b64 = dataUrl.split(',')[1] || '';
-                  try { window.webkit.messageHandlers.shellDownload.postMessage({ name: name, data: b64 }); } catch (err) {}
-                };
-                reader.readAsDataURL(b);
-              }).catch(function() {});
-            } catch (err) {}
-          }, true);
           fix();
           pinHeader();
           setInterval(function() { fix(); pinHeader(); }, 800);
@@ -911,7 +792,9 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(errorScript)
 
         config.userContentController.add(context.coordinator, name: "shellDebug")
-        config.userContentController.add(context.coordinator, name: "shellDownload")
+        config.userContentController.add(context.coordinator, name: "shellFilePreview")
+        config.userContentController.addUserScript(WKUserScript(source: PreviewLayout.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+        config.userContentController.addUserScript(WKUserScript(source: FilePreviewBridge.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         config.userContentController.add(context.coordinator, name: "shellAuthDiagnostic")
 
         // iOS 16.2 WebKit cannot parse class static blocks (`static{...}`,
@@ -1338,36 +1221,30 @@ struct WebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKDownloadDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.name == "shellAuthDiagnostic" {
                 guard message.frameInfo.isMainFrame, let event = message.body as? [String: Any] else { return }
                 model.authDiagnostics.record(event)
                 return
             }
-            if message.name == "shellDownload" {
-                guard let dict = message.body as? [String: Any],
-                      let name = dict["name"] as? String,
-                      let b64 = dict["data"] as? String,
-                      let data = Data(base64Encoded: b64) else { return }
-                let fm = FileManager.default
-                guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else { return }
-                let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
-                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                let safeName = name.replacingOccurrences(of: "/", with: "_")
-                let dest = dir.appendingPathComponent(safeName.isEmpty ? "download" : safeName)
-                do {
-                    try data.write(to: dest)
-                    Task { @MainActor in model.shareURL = dest }
-                } catch {
-                    Task { @MainActor in model.debugText = "下载保存失败：\(error.localizedDescription)" }
-                }
+            if message.name == "shellFilePreview" {
+                receiveFilePreview(message)
                 return
             }
             guard message.name == "shellDebug", let text = message.body as? String else { return }
             Task { @MainActor in model.debugText = text }
         }
         private let model: WebViewModel
+        private let fileDownloads: FileDownloads
+        private let inlineDocuments: InlineDocumentPreview
+        private struct LocalPreview {
+            let frame: WKFrameInfo
+            let webView: WKWebView
+            let previewID: UUID?
+            let documentID: UUID?
+        }
+        private var localPreviews: [String: LocalPreview] = [:]
         var authCompatibility: LegacyWebKitAuthBridge?
         private var progressObservation: NSKeyValueObservation?
         private var loadingObservation: NSKeyValueObservation?
@@ -1377,6 +1254,152 @@ struct WebView: UIViewRepresentable {
 
         init(model: WebViewModel) {
             self.model = model
+            fileDownloads = FileDownloads(model: model)
+            inlineDocuments = InlineDocumentPreview(store: model.documentPreview)
+            super.init()
+            model.pdfPreview.onEnd = { [weak self] id in self?.cancelPreview(id) }
+            fileDownloads.didPromoteToPDF = { [weak self] documentID, previewID in
+                guard let self else { return }
+                for (key, entry) in self.localPreviews where entry.documentID == documentID {
+                    self.localPreviews[key] = LocalPreview(frame: entry.frame, webView: entry.webView, previewID: previewID, documentID: nil)
+                }
+                // 保留网页来源身份，PDF 关闭或来源失效时仍可取消。
+                self.inlineDocuments.remove(documentID, preserveSource: true)
+            }
+            model.documentPreview.onEnd = { [weak self] id in
+                self?.inlineDocuments.remove(id)
+                self?.cancelPreview(id)
+            }
+        }
+
+        private func cancelPreview(_ id: UUID) {
+            fileDownloads.cancel(previewID: id)
+            let matches = localPreviews.filter { $0.value.previewID == id || $0.value.documentID == id }
+            for (key, entry) in matches {
+                localPreviews.removeValue(forKey: key)
+                entry.webView.callAsyncJavaScript("if(window.__museRemoveDocument)window.__museRemoveDocument(id);else if(window.__museCancelFilePreview)window.__museCancelFilePreview(id);",
+                    arguments: ["id": key], in: entry.frame, in: .page, completionHandler: nil)
+            }
+        }
+
+        private func invalidateFileSource(_ id: String, webView: WKWebView) {
+            guard let entry = localPreviews[id], entry.webView === webView else { return }
+            localPreviews.removeValue(forKey: id)
+            if let previewID = entry.previewID, model.pdfPreview.item?.id == previewID { model.pdfPreview.dismiss() }
+            if let documentID = entry.documentID { model.documentPreview.dismiss(documentID) }
+        }
+
+        private func receiveFilePreview(_ message: WKScriptMessage) {
+            guard let fields = message.body as? [String: Any], let kind = fields["kind"] as? String,
+                  let webView = message.webView else { return }
+            if kind == "remote" {
+                guard let value = fields["url"] as? String, let url = URL(string: value),
+                      ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+                let id = model.pdfPreview.begin(title: fields["name"] as? String ?? "PDF 附件")
+                webView.startDownload(using: URLRequest(url: url)) { [weak self] download in
+                    guard let self else { download.cancel { _ in }; return }
+                    guard self.model.pdfPreview.item?.id == id else { download.cancel { _ in }; return }
+                    self.fileDownloads.attach(download, previewID: id)
+                }
+                return
+            }
+            guard let id = fields["id"] as? String, !id.isEmpty, id.count < 128 else { return }
+            if kind == "layout" {
+                guard message.frameInfo.isMainFrame else { return }
+                if fields["removed"] as? Bool == true {
+                    invalidateFileSource(id, webView: webView)
+                    return
+                }
+                guard
+                      let rect = Self.rectangle(fields["rect"]), let clip = Self.rectangle(fields["clip"]),
+                      let width = fields["viewportWidth"] as? Double, width.isFinite, width > 0 else { return }
+                let scale = webView.bounds.width / CGFloat(width)
+                let transform = CGAffineTransform(scaleX: scale, y: scale)
+                inlineDocuments.layout(key: id, webView: webView, rect: rect.applying(transform), clip: clip.applying(transform))
+                return
+            }
+            if kind == "begin" {
+                guard localPreviews[id] == nil else { return }
+                let name = fields["name"] as? String ?? "附件"
+                let mimeType = fields["mimeType"] as? String ?? ""
+                let isPDF = fields["pdf"] as? Bool == true || FileDownloads.isPDF(mimeType: mimeType, filename: name)
+                let previewID = isPDF ? model.pdfPreview.begin(title: name) : nil
+                let inline = fields["inline"] as? Bool == true
+                let documentID = isPDF ? nil : model.documentPreview.begin(title: name, inline: inline)
+                localPreviews[id] = LocalPreview(frame: message.frameInfo, webView: webView, previewID: previewID, documentID: documentID)
+                if let documentID, inline { inlineDocuments.register(documentID, key: id, frame: message.frameInfo, webView: webView) }
+                webView.callAsyncJavaScript("window.dispatchEvent(new Event('resize'));", arguments: [:], in: message.frameInfo, in: .page, completionHandler: nil)
+                return
+            }
+            guard let entry = localPreviews[id], entry.webView === webView,
+                  entry.frame.securityOrigin.protocol == message.frameInfo.securityOrigin.protocol,
+                  entry.frame.securityOrigin.host == message.frameInfo.securityOrigin.host,
+                  entry.frame.securityOrigin.port == message.frameInfo.securityOrigin.port else { return }
+            if kind == "cancel" {
+                invalidateFileSource(id, webView: webView)
+                return
+            }
+            if kind == "share" {
+                if let documentID = entry.documentID { model.shareDocument(documentID) }
+                return
+            }
+            if kind == "error" {
+                if let previewID = entry.previewID { model.pdfPreview.fail(id: previewID, message: "附件读取失败，文件可能已失效或过大。") }
+                else if let documentID = entry.documentID { model.documentPreview.fail(id: documentID, message: "附件读取失败，文件可能已失效或过大。") }
+                return
+            }
+            guard kind == "data", let base64 = fields["data"] as? String, base64.utf8.count <= 45 * 1024 * 1024,
+                  let data = Data(base64Encoded: base64) else {
+                if let previewID = entry.previewID { model.pdfPreview.fail(id: previewID, message: "附件数据无效或超过可读取大小。") }
+                else if let documentID = entry.documentID { model.documentPreview.fail(id: documentID, message: "附件数据无效或超过可读取大小。") }
+                return
+            }
+            // 已读取的 PDF 仍属于来源文档，pagehide/移除源时还需使阅读身份失效。
+            fileDownloads.saveLocal(data: data, name: fields["name"] as? String ?? "附件",
+                                    mimeType: fields["mimeType"] as? String ?? "", previewID: entry.previewID, documentID: entry.documentID)
+        }
+
+        private static func rectangle(_ value: Any?) -> CGRect? {
+            guard let value = value as? [String: NSNumber], let x = value["x"]?.doubleValue,
+                  let y = value["y"]?.doubleValue, let width = value["width"]?.doubleValue, let height = value["height"]?.doubleValue,
+                  [x, y, width, height].allSatisfy({ $0.isFinite && abs($0) < 1_000_000 }), width >= 0, height >= 0 else { return nil }
+            return CGRect(x: x, y: y, width: width, height: height)
+        }
+
+        private func adopt(_ download: WKDownload, webView: WKWebView, frame: WKFrameInfo?) {
+            guard let frame, let request = download.originalRequest, let url = request.url else { fileDownloads.attach(download); return }
+            fileDownloads.attach(download, source: { [weak self, weak webView] title, reply in
+                guard let self, let webView else { reply(nil); return }
+                let id = UUID(), key = id.uuidString
+                // 先登记身份，确保 claim 期间的 pagehide/关闭也能取消，迟到回调不能复活。
+                self.model.documentPreview.begin(title: title, inline: true, id: id)
+                self.localPreviews[key] = LocalPreview(frame: frame, webView: webView, previewID: nil, documentID: id)
+                self.inlineDocuments.register(id, key: key, frame: frame, webView: webView)
+                webView.callAsyncJavaScript("return !!(window.__museClaimFileDownload && window.__museClaimFileDownload(id,url,method));", arguments: ["id": key, "url": url.absoluteString, "method": request.httpMethod ?? "GET"], in: frame, in: .page) { result in
+                    guard self.model.documentPreview.items[id] != nil else { reply(id); return }
+                    guard case .success(let value) = result, value as? Bool == true else { self.model.documentPreview.dismiss(id); reply(nil); return }
+                    webView.callAsyncJavaScript("window.dispatchEvent(new Event('resize'));", arguments: [:], in: frame, in: .page, completionHandler: nil)
+                    reply(id)
+                }
+            })
+        }
+
+        private struct DownloadSource {
+            let webView: WKWebView
+            let frame: WKFrameInfo
+            let url: URL
+            let method: String
+            let time: Date
+        }
+        private var downloadSources: [DownloadSource] = []
+
+        private func takeDownloadFrame(_ download: WKDownload, webView: WKWebView) -> WKFrameInfo? {
+            downloadSources.removeAll { Date().timeIntervalSince($0.time) > 30 }
+            guard let request = download.originalRequest, let url = request.url else { return nil }
+            let matches = downloadSources.filter { $0.webView === webView && $0.url == url && $0.method == (request.httpMethod ?? "GET") }
+            downloadSources.removeAll { $0.webView === webView && $0.url == url && $0.method == (request.httpMethod ?? "GET") }
+            // 同请求并发时无法证明来源，明确使用补充阅读页。
+            return matches.count == 1 ? matches[0].frame : nil
         }
 
         func observe(_ webView: WKWebView) {
@@ -1441,6 +1464,10 @@ struct WebView: UIViewRepresentable {
                 return
             }
 
+            if navigationAction.navigationType == .linkActivated || navigationAction.navigationType == .formSubmitted {
+                downloadSources.removeAll { Date().timeIntervalSince($0.time) > 30 }
+                downloadSources.append(DownloadSource(webView: webView, frame: navigationAction.sourceFrame, url: target, method: navigationAction.request.httpMethod ?? "GET", time: Date()))
+            }
             decisionHandler(.allow)
         }
 
@@ -1456,46 +1483,21 @@ struct WebView: UIViewRepresentable {
             }
             let disposition = (navigationResponse.response as? HTTPURLResponse)?
                 .value(forHTTPHeaderField: "Content-Disposition") ?? ""
-            if !navigationResponse.canShowMIMEType || disposition.lowercased().contains("attachment") {
+            if FileDownloads.isPDF(mimeType: navigationResponse.response.mimeType, filename: "") ||
+                !navigationResponse.canShowMIMEType || disposition.lowercased().contains("attachment") {
                 decisionHandler(.download)
                 return
             }
             decisionHandler(.allow)
         }
 
-        private var downloadDestination: URL?
-
-        // Downloads (chat attachments etc.): save into Documents/Downloads and
-        // hand the file to the system share sheet so it can go to Files.
-        func download(_ download: WKDownload,
-                      decideDestinationUsing response: URLResponse,
-                      suggestedFilename: String,
-                      completionHandler: @escaping (URL?) -> Void) {
-            let fm = FileManager.default
-            guard let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
-                completionHandler(nil)
-                return
-            }
-            let dir = docs.appendingPathComponent("Downloads", isDirectory: true)
-            try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            let dest = dir.appendingPathComponent(suggestedFilename)
-            try? fm.removeItem(at: dest)
-            downloadDestination = dest
-            completionHandler(dest)
+        // Adopt the original WebKit request, including redirects, method and session.
+        func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+            adopt(download, webView: webView, frame: navigationAction.sourceFrame)
         }
 
-        func downloadDidFinish(_ download: WKDownload) {
-            guard let dest = downloadDestination else { return }
-            downloadDestination = nil
-            Task { @MainActor in
-                model.shareURL = dest
-            }
-        }
-
-        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
-            Task { @MainActor in
-                model.debugText = "下载失败：\(error.localizedDescription)"
-            }
+        func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+            adopt(download, webView: webView, frame: takeDownloadFrame(download, webView: webView))
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

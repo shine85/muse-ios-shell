@@ -1,0 +1,115 @@
+// Run with node Tests/preview-layout.spec.cjs. These checks execute the shipped script.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const root = path.resolve(__dirname, '..');
+const playwright = require('playwright');
+const sourcePath = path.join(root, 'MuseShell/PreviewLayout.swift');
+const source = fs.existsSync(sourcePath) ? fs.readFileSync(sourcePath, 'utf8') : '';
+const script = source.includes('static let script = #"""') ? source.split('static let script = #"""')[1].split('"""#')[0] : '';
+const tests = [];
+function test(name, body) { tests.push({ name, body }); }
+async function install(page, html) {
+  page.on('pageerror', error => page.previewErrors.push(error.stack));
+  await page.addInitScript({content:script});
+  await page.route('http://preview.test/**', route => route.fulfill({contentType:'text/html',body:'<style>html,body{margin:0}*{box-sizing:border-box}</style>'+html}));
+  await page.goto('http://preview.test/');
+  for (const frame of page.frames()) await frame.evaluate(script);
+}
+async function eventually(page, fn, description) {
+  await page.waitForFunction(fn, null, { timeout: 2500, polling:50 }).catch(async () => {
+    const geometry = await page.evaluate(() => ({width:innerWidth, nodes:Array.from(document.querySelectorAll('#page,#pageParent,#mount,.docx-wrapper,[data-file-preview]')).map(el => ({tag:el.tagName,id:el.id,w:el.clientWidth,rect:el.getBoundingClientRect().width,style:el.getAttribute('style')}))}));
+    throw new Error(description+': '+JSON.stringify(geometry));
+  });
+}
+
+// Missing semantic sizing/wrapping makes long code spill beyond its 360px host.
+test('text and tables stay inside preview while chat and toolbar remain readable', async page => {
+  await install(page, '<pre id=chat style="white-space:pre;overflow:visible">'+'chat '.repeat(200)+'</pre>'+
+    '<div style="width:360px"><div id=root data-file-preview style="width:900px">'+
+    '<button id=toolbar style="font-size:16px">操作</button><pre id=code>'+'long_code_token_'.repeat(140)+'</pre>'+
+    '<table id=table style="width:1000px"><tr><td style="min-width:1000px;white-space:nowrap">wide data</td></tr></table></div></div>');
+  await eventually(page, () => document.querySelector('#root').getBoundingClientRect().width <= 360.5, 'preview did not fit host');
+  const v = await page.evaluate(() => ({root:document.querySelector('#root').scrollWidth,code:document.querySelector('#code').scrollWidth,table:document.querySelector('#table').clientWidth,data:document.querySelector('#table').scrollWidth,font:getComputedStyle(document.querySelector('#toolbar')).fontSize,chat:getComputedStyle(document.querySelector('#chat')).whiteSpace,body:document.body.style.transform}));
+  assert.ok(v.root<=361 && v.code<=361 && v.table<=360 && v.data>=1000, JSON.stringify(v));
+  assert.equal(v.font,'16px'); assert.equal(v.chat,'pre'); assert.equal(v.body,'');
+});
+
+// Fitting both wrapper and page breaks the independently derived 360x450 geometry.
+test('fixed pages fit once, compensate height, and leave their toolbar unscaled', async page => {
+  await install(page,'<div id=host style="width:360px"><div data-file-preview><button id=toolbar style="height:40px;font-size:16px">下一页</button><div class=docx-wrapper style="display:flex;flex-direction:column;align-items:center"><section id=page class=docx style="width:800px;height:1000px;flex-shrink:0">page one</section><section id=last class=docx style="width:800px;height:1000px;flex-shrink:0">last page</section></div></div></div>');
+  await eventually(page,()=>Math.abs(document.querySelector('#page').getBoundingClientRect().width-360)<1,'fixed page did not fit width');
+  const v=await page.evaluate(()=>{const a=document.querySelector('#page').getBoundingClientRect();const b=document.querySelector('#last').getBoundingClientRect();return{x:a.x,w:a.width,h:a.height,gap:b.top-a.bottom,font:getComputedStyle(document.querySelector('#toolbar')).fontSize};});
+  assert.ok(Math.abs(v.x)<1 && Math.abs(v.h-450)<1 && Math.abs(v.gap)<1,JSON.stringify(v)); assert.equal(v.font,'16px');
+  await page.locator('#host').evaluate(el=>el.style.width='280px');
+  await eventually(page,()=>Math.abs(document.querySelector('#page').getBoundingClientRect().width-280)<1 && Math.abs(document.querySelector('#page').getBoundingClientRect().height-350)<1,'page did not refit after container resize');
+});
+
+// Missing ratio handling squashes fixed-size media and iframe outer boxes.
+test('media and iframe outer boxes preserve their declared proportions',async page=>{
+  await install(page,'<div data-file-preview style="width:360px"><img id=image width=800 height=400 src="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'800\' height=\'400\'/%3E"><canvas id=canvas width=800 height=400></canvas><iframe id=frame width=800 height=400 srcdoc="<pre>'+'widecode'.repeat(200)+'</pre>"></iframe></div>');
+  await eventually(page,()=>Math.abs(document.querySelector('#frame').getBoundingClientRect().height-180)<2,'iframe ratio was not maintained');
+  for(const id of ['image','canvas','frame']){const v=await page.locator('#'+id).evaluate(el=>{const r=el.getBoundingClientRect();return{w:r.width,h:r.height};});assert.ok(Math.abs(v.w-360)<1 && Math.abs(v.h-180)<2,id+': '+JSON.stringify(v));}
+  await eventually(page,()=>{const d=document.querySelector('#frame').contentDocument;return d && d.body.scrollWidth<=document.querySelector('#frame').clientWidth+1;},'same-origin HTML did not reflow');
+});
+
+// Crossing the sandbox boundary or inventing desktop width alters the inner 900px document.
+test('opaque iframe keeps its internal layout and fits only its outer frame',async page=>{
+  await install(page,'<div data-file-preview style="width:360px"><iframe id=frame sandbox=allow-scripts width=800 height=400 srcdoc="<div data-file-preview style=\'width:900px\'>foreign renderer</div>"></iframe></div>');
+  await eventually(page,()=>Math.abs(document.querySelector('#frame').getBoundingClientRect().width-360)<1 && Math.abs(document.querySelector('#frame').getBoundingClientRect().height-180)<2,'opaque frame did not fit proportionally');
+  const frame=page.frames().find(f=>f!==page.mainFrame()); assert.equal(await frame.evaluate(()=>document.querySelector('div').getBoundingClientRect().width),900);
+});
+
+// Missing observers or a once-only gate misses late pages, reopening and viewport changes.
+test('late content, reopening and viewport rotation all recompute layout',async page=>{
+  await install(page,'<div id=mount style="width:100%"></div>');
+  await page.evaluate(()=>{document.querySelector('#mount').innerHTML='<div data-file-preview><div class=docx-wrapper><section id=page class=docx style="width:800px;height:1000px">late page</section></div></div>';});
+  await eventually(page,()=>Math.abs(document.querySelector('#page').getBoundingClientRect().width-innerWidth)<1,'late page was missed');
+  await page.setViewportSize({width:300,height:700});
+  // This WebKit runtime can dispatch its resize before viewport metrics settle.
+  await page.evaluate(()=>window.dispatchEvent(new Event('resize')));
+  await eventually(page,()=>Math.abs(document.querySelector('#page').getBoundingClientRect().width-300)<1,'rotation did not refit');
+  await page.evaluate(()=>{document.querySelector('#mount').innerHTML='<div data-file-preview><div class=docx-wrapper><section id=page class=docx style="width:800px;height:1000px">reopened</section></div></div>';});
+  await eventually(page,()=>Math.abs(document.querySelector('#page').getBoundingClientRect().width-300)<1,'reopened preview was missed');
+});
+
+// Missing viewer ownership guard stacks a shell transform onto renderer-managed zoom.
+test('renderer zoom is preserved and takes over from shell fitting',async page=>{
+  await install(page,'<div data-file-preview style="width:360px"><div class=docx-wrapper><section id=page class=docx style="width:800px;height:1000px;transform:scale(.8);transform-origin:0 0">viewer</section></div></div>');
+  assert.equal(await page.locator('#page').evaluate(el=>el.style.transform),'scale(0.8)');
+  await page.locator('#page').evaluate(el=>el.style.transform='none');
+  await eventually(page,()=>Math.abs(document.querySelector('#page').getBoundingClientRect().width-360)<1,'shell did not fit after viewer released zoom');
+  await page.locator('#page').evaluate(el=>el.style.transform='scale(0.7)'); await page.setViewportSize({width:340,height:700}); await page.waitForTimeout(80);
+  assert.equal(await page.locator('#page').evaluate(el=>el.style.transform),'scale(0.7)');
+  assert.equal(await page.locator('#page').evaluate(el=>el.style.marginBottom),'');
+});
+
+// An all-frame installation must not reformat login/ordinary iframe documents.
+test('non-preview iframe and unrelated dialogs keep their original layout',async page=>{
+  await install(page,'<div role=dialog style="width:700px"><button>登录</button></div><iframe width=320 height=200 srcdoc="<pre style=\'white-space:pre\'>'+'longauth'.repeat(100)+'</pre>"></iframe>');
+  const frame=page.frames().find(f=>f!==page.mainFrame());
+  assert.equal(await frame.evaluate(()=>getComputedStyle(document.querySelector('pre')).whiteSpace),'pre');
+  assert.equal(await page.locator('[role=dialog]').evaluate(el=>el.getBoundingClientRect().width),700);
+});
+
+(async () => {
+  const engine = process.env.PREVIEW_BROWSER || 'webkit';
+  const browser = await playwright[engine].launch({headless:true});
+  let failures = 0;
+  try {
+    for (const t of tests) {
+      const page = await browser.newPage({viewport:{width:390,height:844}});
+      page.previewErrors = [];
+      try {
+        await t.body(page);
+        assert.deepEqual(page.previewErrors, [], 'script raised browser errors');
+        console.log('PASS ' + t.name);
+      } catch (error) {
+        failures++;
+        console.error('FAIL ' + t.name + ': ' + error.message);
+      } finally { await page.close(); }
+    }
+  } finally { await browser.close(); }
+  console.log((tests.length-failures) + '/' + tests.length + ' passed (' + engine + ')');
+  process.exitCode = failures ? 1 : 0;
+})().catch(error => { console.error(error); process.exitCode=1; });

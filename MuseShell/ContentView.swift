@@ -50,9 +50,6 @@ struct ContentView: View {
             .sheet(isPresented: $showDebug) {
                 DebugView(model: model)
             }
-            .sheet(item: $model.shareURL) { url in
-                ShareSheet(items: [url])
-            }
 
             if model.isLoading {
                 ProgressView(value: model.progress)
@@ -81,6 +78,7 @@ struct ContentView: View {
             }
         }
         .background(Color(.systemBackground))
+        .background(FilePresentation(model: model).frame(width: 0, height: 0))
     }
 }
 

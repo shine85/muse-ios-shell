@@ -1,0 +1,123 @@
+name: Preview validation (tests and unsigned IPA)
+
+on:
+  push:
+    branches: [codex/preview-validation]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: preview-validation
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+    steps:
+      - name: Check out candidate
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Verify toolchain
+        run: |
+          set -euo pipefail
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          xcrun simctl list devices available
+          node --version
+
+      - name: Verify authentication script contracts
+        run: |
+          set -euo pipefail
+          node Tests/legacy-auth-fetch.test.cjs
+          node Tests/session-diagnostics.test.cjs
+          node Tests/legacy-wake-fetch.test.cjs
+
+      - name: Install XcodeGen on disposable runner
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Run iOS preview tests
+        timeout-minutes: 12
+        run: |
+          set -euo pipefail
+          mkdir -p tmp/preview-validation
+          xcodebuild \
+            -project MuseShell.xcodeproj \
+            -scheme MuseShell \
+            -configuration Debug \
+            -destination 'platform=iOS Simulator,name=iPhone 16,OS=18.5' \
+            -destination-timeout 60 \
+            -derivedDataPath tmp/preview-validation/Simulator \
+            -resultBundlePath tmp/preview-validation/MuseShellTests.xcresult \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 60 \
+            -maximum-test-execution-time-allowance 60 \
+            'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG PREVIEW_TEST_HOST' \
+            CODE_SIGNING_ALLOWED=NO \
+            test 2>&1 | tee tmp/preview-validation/simulator.log
+
+      - name: Build unsigned device app
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project MuseShell.xcodeproj \
+            -scheme MuseShell \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath tmp/preview-validation/Device \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee tmp/preview-validation/device.log
+
+      - name: Package candidate
+        run: |
+          set -euo pipefail
+          APP_PATH=tmp/preview-validation/Device/Build/Products/Release-iphoneos/MuseShell.app
+          test -d "$APP_PATH"
+          MINIMUM_OS=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist")
+          test "$MINIMUM_OS" = "16.0"
+          xcrun lipo -verify_arch arm64 "$APP_PATH/MuseShell"
+          mkdir -p tmp/preview-validation/Payload
+          cp -R "$APP_PATH" tmp/preview-validation/Payload/
+          cd tmp/preview-validation
+          zip -qr MuseShell-preview-validation-unsigned.ipa Payload
+          shasum -a 256 MuseShell-preview-validation-unsigned.ipa > SHA256SUMS.txt
+          printf 'commit=%s\nminimum_os=%s\nrun_id=%s\nrun_attempt=%s\n' \
+            "$GITHUB_SHA" "$MINIMUM_OS" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > candidate.txt
+
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: preview-validation-results-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            tmp/preview-validation/*.xcresult
+            tmp/preview-validation/*.log
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload unsigned candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: MuseShell-preview-validation-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            tmp/preview-validation/MuseShell-preview-validation-unsigned.ipa
+            tmp/preview-validation/SHA256SUMS.txt
+            tmp/preview-validation/candidate.txt
+          if-no-files-found: error
+          retention-days: 14
