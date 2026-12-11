@@ -1,13 +1,29 @@
 # 预览候选的验证与交付
 
-状态：2026-12-11 已准备本地验证入口；尚未提交、推送、运行云端 CI 或生成新 IPA。
+状态：2026-12-11 候选 `03c9f8ac9083e02bcc87db881d690242aa98f335` 已在隔离分支通过完整 CI，安装包与测试证据已下载核验。32 项 XCTest 全部通过，失败 0、跳过 0；三套 Node 与三套原生认证回归、Release 设备构建、打包及上传均成功。iOS 16.2 真机与真实 Muse 附件仍未验收。
+
+## 已核验候选
+
+| 项目 | 结果 |
+| --- | --- |
+| CI | [48731504758 / attempt 1](https://github.com/shine85/muse-ios-shell/actions/runs/48731504758)，success |
+| 构建提交 | `03c9f8ac9083e02bcc87db881d690242aa98f335` |
+| 原生测试 | Document 6、Download 6、Presentation 4、Loopback 1、PDF 14、Popup 1，共 32 项 |
+| IPA | [MuseShell-preview-validation-unsigned.ipa](../build/preview-03c9f8a/MuseShell-preview-validation-unsigned.ipa)，569515 字节 |
+| IPA SHA256 | `f9253c7d59b2e747d16fe524e1f9ada8edd7dd0467524ea751f3c4f2ab23d595` |
+| 二进制 | arm64；Info.plist 与 Mach-O 均为最低 iOS 16.0；无代码签名或描述文件 |
+| 证据 | [verification.json](../build/preview-03c9f8a/verification.json)、candidate.txt、SHA256SUMS.txt、CI/模拟器/设备构建日志，以及两个原始 artifact ZIP |
+
+候选与证据 ZIP 的 SHA256 均与 GitHub artifact digest 一致；IPA SHA256 与包内清单一致，candidate.txt 的提交、run、attempt 和最低系统版本均匹配。32 个唯一测试名与候选源码逐项相等，未将重复执行计为新增测试。构建日志仍有既有警告；通过不代表零警告。
+
+本轮补齐失败导航后关闭 popup 的来源清理：旧实现由真实 WKWebView 弱引用释放回归测出失败，修复后同一回归通过；关闭 popup 仍保留聊天。HTTP 下载继续沿用原 WKDownload，POST、重定向与 Cookie 回归通过。文档后续提交不改变上述构建提交，验收以 candidate.txt 的 SHA 为准。
 
 ## 自动验证
 
 `.github/workflows/preview-validation.yml` 由 `codex/preview-validation` 分支 push 或手动触发，权限为 `contents: read`，不创建 Release/tag、不修改远端文件。固定 Xcode 16.4 与 iPhone 16 / iOS 18.5 模拟器；工具链或设备缺失会明确失败，不能把现代模拟器结果当 iOS 16.2 验收。
 
 1. 执行现有三套认证 Node 回归。
-2. XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 30 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
+2. 执行三套共享 HTTP 夹具的原生认证回归，再由 XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 32 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
 3. 不设置该条件，构建最低 iOS 16.0 的 Release arm64 设备包。
 4. 上传未签名 IPA、SHA256SUMS、构建 SHA/运行编号与测试证据，保留 14 天；任一步失败不会交付 IPA。
 
@@ -15,7 +31,7 @@
 
 ## iOS 16.2 真机验收
 
-CI 成功后先核对执行测试数、失败/跳过数、构建 SHA、IPA SHA256、arm64 和 MinimumOSVersion；未签名 IPA 需使用用户既有签名方式，不能直接安装。使用无隐私测试附件在实际 Muse 对话逐项记录“通过/失败/未测”、设备/iOS/构建 SHA。
+上述自动校验已完成；未签名 IPA 需使用用户既有签名方式，不能直接安装。使用无隐私测试附件在实际 Muse 对话逐项记录“通过/失败/未测”、设备/iOS/构建 SHA。
 
 | 项目 | 验收操作与标准 |
 | --- | --- |
@@ -30,6 +46,12 @@ CI 成功后先核对执行测试数、失败/跳过数、构建 SHA、IPA SHA25
 | 登录回归 | 官方网页交互登录、刷新、切后台、强退重开、跨日恢复与对话可用；不靠导入旧 Cookie 判为登录成功 |
 
 Quick Look 文件字节会自动临时缓存，原位展示不等于不发生网络传输。Office 原始文件的完整显示通常要等缓存可用；网页已有 renderer 可按自身行为加载。HTTP 不经过 base64 桥。
+
+验收记录使用以下格式；未操作的项目保持“未测”，不能用 CI 结果代填真机结果：
+
+| 设备 / iOS | 候选提交 / IPA SHA256 | 附件类型 / 操作 | 结果 | 现象与复现步骤 |
+| --- | --- | --- | --- | --- |
+| 待填写 | 待填写 | 待填写 | 未测 | 待填写 |
 
 任何“串附件、关闭后复活、分享时缓存被清理、PDF 末页不可达或手势冲突”失败都先修复再跑 CI；本轮不自动发布。修复问题后只重跑受影响检查与必要回归，不重复扩大范围。
 

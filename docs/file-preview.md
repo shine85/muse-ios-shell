@@ -1,6 +1,6 @@
 # App 内在线附件预览
 
-本次实现按网页实际渲染能力处理附件，不用文件后缀清单代表覆盖范围。代码仍在本地，未提交、未发布；Windows 无 Swift、Xcode 与 iOS SDK，原生部分尚未编译或运行。
+本次实现按网页实际渲染能力处理附件，不用文件后缀清单代表覆盖范围。`codex/preview-validation` 的候选 `03c9f8a` 已通过完整 macOS CI 与安装包核验，未发布；32 项 XCTest、三套 Node 与三套原生认证回归全部通过。Windows 本机无 Xcode，iOS 16.2 真机与真实 Muse 附件尚待验收，安装包、校验值和清单见 [预览验证与交付](preview-validation.md)。
 
 | 内容形态 | 当前处理 | 验证边界 |
 | --- | --- | --- |
@@ -8,17 +8,17 @@
 | 网页表格、CSV/表格渲染结果 | 外框限宽，表格内容可水平滚动，操作栏保持原字号 | 不负责解码原始 XLS/XLSX 或未渲染数据 |
 | DOCX 等固定页面的网页渲染结果 | 对已识别固定页等比缩放并补偿高度；容器变化重新计算，已有 viewer 缩放优先 | 不负责在 App 中新增 Office 解码器 |
 | 图片、视频、音频、canvas、SVG | 约束预览外框，保留比例；不缩放整站或工具栏 | 依赖 WebKit/网页本身能解码与播放 |
-| PDF | 原生 PDFKit 连续多页、适合宽度、页码、旋转重算、双指缩放、关闭返回原聊天 | 已写 XCTest，尚未执行；真机待验 |
+| PDF | 原生 PDFKit 连续多页、适合宽度、页码、旋转重算、双指缩放、关闭返回原聊天 | 14 项 PDF XCTest 已在 CI 执行通过；真机待验 |
 | 跨源或 opaque iframe | 只约束外框；不访问或重排内部文档 | WebKit fixture 验证边界；内部行为由原 viewer 负责 |
-| 没有网页 renderer 的原始附件 | 实际点击位置补只读文本/Quick Look 原生阅读区；无明确来源使用补充阅读页 | 原位挂载代码已实现，Quick Look/Office/原生手势尚未运行；不承诺全格式 |
+| 没有网页 renderer 的原始附件 | 实际点击位置补只读文本/Quick Look 原生阅读区；无明确来源使用补充阅读页 | 真实 WK 原位文本已验证；Office 解码与真机手势待验，不承诺全格式 |
 
 `PreviewLayout.swift` 处理语义内容区域与页面几何。`FilePreviewBridge.swift` 在每个所属 frame 内处理 blob/data、发现明确 PDF 源；不从 canvas 猜测地址。HTTP 导航由 WebKit 按真实 PDF MIME 或下载策略转换为原 `WKDownload`，不重新发送原导航请求。已有 HTTP 嵌入源提供“在 App 内阅读 PDF”按钮，点击后才通过同一 WKWebView 发起显式文件下载。未知来源的 PDF.js/canvas viewer 保持原状。
 
 `FileDownloads.swift` 按 WKDownload 身份隔离目标与结果，PDF 文件交给真实 PDFDocument 解析；空、损坏、加密、HTTP 或读取错误显式展示。普通附件使用沙盒临时缓存的独立 UUID 目录，进入原位阅读或 FIFO 补充阅读队列，同名附件不互相覆盖。阅读与分享共同持有缓存，全部结束后释放；无需用户先保存至文件 App。UTF8 与带 BOM UTF16 文本/源码以只读 UITextView 显示，其他文件用 QLPreviewController.canPreview 预检，预检不等于文件已成功解码。blob/data 桥接上限为 32 MiB，超过时明确失败；HTTP 下载不经过 base64 桥。该上限是当前实现边界，不代表 PDFKit 文件大小限制。
 
-`InlineDocumentPreview.swift` 将真实文本/Quick Look 子控制器加入所属 WKWebView 滚动内容，并按 DOM 位置、frame 变换、可见容器裁剪定位。HTTP 来源按原始 URL/方法/所属 frame 唯一匹配，歧义或缺失时不猜测位置。来源隐藏、换 URL、移除、关闭或 pagehide 取消身份。`FilePresentation.swift` 从当前窗口顶层控制器显示补充阅读、分享和错误，支持网页 popup；阅读页关闭使身份失效并取消对应传输，迟到成功或失败不重新打开旧附件。聊天 WKWebView 保留。
+`InlineDocumentPreview.swift` 将真实文本/Quick Look 子控制器加入所属 WKWebView 滚动内容，并按 DOM 位置、frame 变换、可见容器裁剪定位。主 frame 的 HTTP 来源保留整条导航最初的 URL/方法以处理重定向；其他 frame 按 URL/方法唯一匹配，歧义或缺失时不猜测位置。来源隐藏、换 URL、移除、关闭或 pagehide 取消身份。`FilePresentation.swift` 从当前窗口顶层控制器显示补充阅读、分享和错误，支持网页 popup；阅读页关闭使身份失效并取消对应传输，迟到成功或失败不重新打开旧附件。聊天 WKWebView 保留。
 
-已完成读取的本地 PDF 仍绑定其来源文档；来源移除或 `pagehide` 会使阅读身份失效，重复失效事件只处理一次。该链路包含 WebKit 脚本回归和待 Xcode 执行的原生集成测试。
+已完成读取的本地 PDF 仍绑定其来源文档；来源移除或 `pagehide` 会使阅读身份失效，重复失效事件只处理一次。该链路的 WebKit 脚本回归与原生集成测试已执行通过。
 
 ## 本地验证
 
@@ -36,20 +36,21 @@ git diff --check
 
 原有认证 Node 测试的 Swift 字符串提取依赖 LF；Windows CRLF 工作树直接运行会在提取阶段失败。本次通过测试进程内读取时转换 CRLF 验证，未改认证源码。
 
-macOS 安装有 XcodeGen 和 Xcode 时，从仓库根执行：
+macOS 安装有 XcodeGen 和 Xcode 时，从仓库根执行。`PREVIEW_TEST_HOST` 保证测试宿主不加载 Muse 官网；iOS 18.5 模拟器所需的 WebKit Swift 库路径配置见隔离工作流的对应步骤：
 
 ```bash
 xcodegen generate --spec project.yml
 xcodebuild -project MuseShell.xcodeproj -scheme MuseShell \
   -destination 'platform=iOS Simulator,name=iPhone 16' \
   -derivedDataPath tmp/preview-derived-data \
+  'SWIFT_ACTIVE_COMPILATION_CONDITIONS=DEBUG PREVIEW_TEST_HOST' \
   CODE_SIGNING_ALLOWED=NO test
 ```
 
-当前原生 XCTest 共 30 项，均未在 Windows 执行。模拟器名称应使用本机实际已安装的设备；`MuseShellTests` 包含真实三页 PDF 解析、混合/旋转页面几何、末页可达、缩放恢复、身份失效、popup 上层呈现、原 POST/307/Cookie 下载、普通同名附件隔离及普通附件嗅探为 PDF 后父 frame 移除测试。它们尚未执行，不能将配置存在当测试通过。
+当前原生 XCTest 共 32 项，已在 Xcode 16.4 / iOS 18.5 的 CI 实际全部通过，失败 0、跳过 0。模拟器名称应使用本机实际已安装的设备；`MuseShellTests` 包含真实三页 PDF 解析、混合/旋转页面几何、末页可达、缩放恢复、身份失效、popup 上层呈现和失败导航后关闭释放、原 POST/307/Cookie 下载、普通同名附件隔离及普通附件嗅探为 PDF 后父 frame 移除测试。完整日志和验收状态见 `preview-validation.md`。
 
-原生验收仍需实际构建与模拟器测试，以及 iOS 16.2 App 中的真实 Muse 附件：多页 PDF 末页、窄屏/横竖屏适宽与双指缩放、关闭回聊天；实际文本/Office/表格/媒体 viewer 与跨源 iframe；获取失败、取消、迟到结果和并发。浏览器 fixture 数量不代表这些线上内容已全部验收。
+剩余验收为 iOS 16.2 App 中的真实 Muse 附件：多页 PDF 末页、窄屏/横竖屏适宽与双指缩放、关闭回聊天；实际文本/Office/表格/媒体 viewer 与跨源 iframe；获取失败、取消、迟到结果和并发。浏览器与原生 fixture 结果不代表这些线上内容已全部验收。
 
-本轮可执行结果（2026-12-10）：WebKit 桥接 13/13、布局 7/7，三个原有认证 Node 回归各 exit 0（测试进程内 LF 归一化，认证源码未改）。未进行 iOS 编译、Quick Look 实际解码或真实 Muse 验收。子 frame CSS 缩放与父页面滚动有浏览器行为回归；iOS 捏合、遮挡与原生容器协调仍需真机验收。
+浏览器验证结果（2026-12-10）：WebKit 桥接 13/13、布局 7/7，三个原有认证 Node 回归各 exit 0（测试进程内 LF 归一化，认证源码未改）。2026-12-11 已在 CI 编译并执行原生测试；Quick Look Office 实际解码或真实 Muse 尚未验收。子 frame CSS 缩放与父页面滚动有浏览器行为回归；iOS 捏合、遮挡与原生容器协调仍需真机验收。
 
-独立复核补齐了 PDF 嗅探转换后的父 frame 移除路径：父页面几何失效和所属 frame 的取消消息共用一个原生身份失效入口，同时关闭普通阅读或转换后的 PDF。对应真实 WK 回归抑制子 frame 的 pagehide，只验证父页面移除消息，并检查结束一次；该原生回归尚未执行，不能宣称已验证修复行为。
+独立复核补齐了 PDF 嗅探转换后的父 frame 移除路径：父页面几何失效和所属 frame 的取消消息共用一个原生身份失效入口，同时关闭普通阅读或转换后的 PDF。对应真实 WK 回归抑制子 frame 的 pagehide，只验证父页面移除消息，并检查结束一次；该原生回归已在 CI 执行通过。
