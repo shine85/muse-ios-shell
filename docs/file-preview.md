@@ -2,6 +2,10 @@
 
 本次实现按网页实际渲染能力处理附件，不用文件后缀清单代表覆盖范围。`codex/preview-validation` 的候选 `03c9f8a` 已通过完整 macOS CI 与安装包核验，未发布；32 项 XCTest、三套 Node 与三套原生认证回归全部通过。Windows 本机无 Xcode，iOS 16.2 真机与真实 Muse 附件尚待验收，安装包、校验值和清单见 [预览验证与交付](preview-validation.md)。
 
+2026-12-11 用户已报告 PDF、TXT、XLSX 可预览，Muse 生成的 Word 示例仅显示标题，点击下载提示“下载文件失败”；报告没有源码 SHA，不代填全部真机验收。现有认证诊断没有附件结构和失败请求，普通 Word iframe 夹具未复现。新增 `FilePreviewDiagnostics` 仅补取证：保留 fetch/XHR 原调用和返回，不重放、不读响应正文；记录失败状态与下载点击后短时间内的响应 MIME、耗时，以及 WKDownload/本地桥阶段。导出时读取有界同源预览几何（含固定页、标题、段落、裁剪、zoom），跨源/opaque 明确标记不可读。记录不含正文、文件名、地址、请求头或凭据，原生再次白名单清理，内存仅保留 64 条；“下载文件失败”只导出是否可见。此诊断候选不宣称已修复 Word。
+
+fetch 观察器返回观察链，成功仍交付原 Response，拒绝仍传播原错误；不承诺与底层 fetch 的 Promise 身份相等。新增 7 项真实 WebKit 回归先红后绿，覆盖单次 POST/正文/403、XHR、Word MIME、DOM 几何脱敏、认证观察器注入顺序和未处理拒绝通知；既有桥接 13/13、布局 7/7、三套认证回归仍通过。新增原生导出/清理两测需隔离 CI。
+
 | 内容形态 | 当前处理 | 验证边界 |
 | --- | --- | --- |
 | 文本、源码、Markdown/HTML | 在标记为 preview/viewer/artifact 的内容根内限制宽度、换行；同源预览 iframe 可重排 | WebKit fixture 已验证；不代替真实 Muse DOM 验收 |
@@ -28,6 +32,7 @@
 $env:PREVIEW_BROWSER='webkit' # 或 chromium（须已有对应运行时）
 node Tests/file-preview-bridge.spec.cjs
 node Tests/preview-layout.spec.cjs
+node Tests/file-preview-diagnostics.spec.cjs
 node Tests/legacy-auth-fetch.test.cjs
 node Tests/session-diagnostics.test.cjs
 node Tests/legacy-wake-fetch.test.cjs

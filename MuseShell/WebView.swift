@@ -17,6 +17,7 @@ final class WebViewModel: ObservableObject {
     weak var webView: WKWebView?
     fileprivate var loginHandoff: BrowserLoginHandoff?
     let authDiagnostics = AuthDiagnostics()
+    let fileDiagnostics = FilePreviewDiagnostics()
 
     func enqueueShare(_ url: URL) {
         if shareURL == nil { shareURL = url }
@@ -110,18 +111,25 @@ final class WebViewModel: ObservableObject {
         }
     }
 
-    /// Debug helper: read JS errors captured by the injected error hook.
+    /// Export safe authentication metadata and attachment geometry from the same document.
     func pageErrors() async -> String {
         guard let webView else { return "网页还没加载" }
+        let script = "({auth: " + AuthDiagnostics.pageSummaryScript + ", files: " + FilePreviewDiagnostics.summaryScript + "})"
         return await withCheckedContinuation { continuation in
-            webView.evaluateJavaScript(AuthDiagnostics.pageSummaryScript) { result, error in
-                if let text = result as? String {
-                    continuation.resume(returning: self.authDiagnostics.export(pageSummary: text, url: webView.url,
-                        build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"))
-                } else {
-                    continuation.resume(returning: self.authDiagnostics.export(pageSummary: nil, url: webView.url,
-                        build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"))
+            webView.evaluateJavaScript(script) { result, error in
+                let snapshot = result as? [String: Any]
+                let auth = self.authDiagnostics.export(pageSummary: snapshot?["auth"] as? String, url: webView.url,
+                    build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown")
+                guard let bytes = auth.data(using: .utf8),
+                      var report = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any] else {
+                    continuation.resume(returning: "诊断序列化失败"); return
                 }
+                report["filePreviewDiagnostics"] = self.fileDiagnostics.export(snapshot: snapshot?["files"] as? String)
+                report["fileSnapshotAvailable"] = snapshot?["files"] is String && error == nil
+                guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) else {
+                    continuation.resume(returning: "诊断序列化失败"); return
+                }
+                continuation.resume(returning: String(decoding: data, as: UTF8.self))
             }
         }
     }
@@ -796,6 +804,7 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(WKUserScript(source: PreviewLayout.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         config.userContentController.addUserScript(WKUserScript(source: FilePreviewBridge.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         config.userContentController.add(context.coordinator, name: "shellAuthDiagnostic")
+        config.userContentController.add(context.coordinator, name: "shellFileDiagnostic")
 
         // iOS 16.2 WebKit cannot parse class static blocks (`static{...}`,
         // Safari 16.4+), which two muse.ai chunks use, killing the main UI.
@@ -1195,6 +1204,7 @@ struct WebView: UIViewRepresentable {
             config.userContentController.addUserScript(WKUserScript(source: LegacyWebKitAuthBridge.pageScript(origin: LegacyWebKitAuthBridge.origin), injectionTime: .atDocumentStart, forMainFrameOnly: true))
             context.coordinator.authCompatibility = bridge
         }
+        config.userContentController.addUserScript(WKUserScript(source: FilePreviewDiagnostics.script, injectionTime: .atDocumentStart, forMainFrameOnly: false))
         let authScript = WKUserScript(source: AuthDiagnostics.pageScript(origin: URL(string: "https://muse.ai")!),
                                       injectionTime: .atDocumentStart, forMainFrameOnly: true)
         config.userContentController.addUserScript(authScript)
@@ -1223,6 +1233,10 @@ struct WebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            if message.name == "shellFileDiagnostic" {
+                if let event = message.body as? [String: Any] { model.fileDiagnostics.record(event) }
+                return
+            }
             if message.name == "shellAuthDiagnostic" {
                 guard message.frameInfo.isMainFrame, let event = message.body as? [String: Any] else { return }
                 model.authDiagnostics.record(event)
@@ -1320,6 +1334,7 @@ struct WebView: UIViewRepresentable {
             }
             if kind == "begin" {
                 guard localPreviews[id] == nil else { return }
+                model.fileDiagnostics.record(["source": "bridge", "result": "started"])
                 let name = fields["name"] as? String ?? "附件"
                 let mimeType = fields["mimeType"] as? String ?? ""
                 let isPDF = fields["pdf"] as? Bool == true || FileDownloads.isPDF(mimeType: mimeType, filename: name)
@@ -1344,6 +1359,7 @@ struct WebView: UIViewRepresentable {
                 return
             }
             if kind == "error" {
+                model.fileDiagnostics.record(["source": "bridge", "result": "failed"])
                 if let previewID = entry.previewID { model.pdfPreview.fail(id: previewID, message: "附件读取失败，文件可能已失效或过大。") }
                 else if let documentID = entry.documentID { model.documentPreview.fail(id: documentID, message: "附件读取失败，文件可能已失效或过大。") }
                 return

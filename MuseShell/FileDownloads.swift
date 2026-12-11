@@ -23,6 +23,7 @@ final class FileDownloads: NSObject, WKDownloadDelegate {
     }
 
     func attach(_ download: WKDownload, previewID: UUID? = nil, source: ((String, @escaping (UUID?) -> Void) -> Void)? = nil) {
+        model.fileDiagnostics.record(["source": "wk-download", "result": "started"])
         transfers[ObjectIdentifier(download)] = Transfer(download: download, previewID: previewID, source: source)
         download.delegate = self
     }
@@ -43,6 +44,9 @@ final class FileDownloads: NSObject, WKDownloadDelegate {
         guard var transfer = transfers[key] else { completionHandler(nil); return }
         let isPDF = Self.isPDF(mimeType: response.mimeType, filename: suggestedFilename)
         transfer.mimeType = response.mimeType ?? ""
+        var event: [String: Any] = ["source": "wk-download", "result": "response", "mime": FilePreviewDiagnostics.mime(response.mimeType)]
+        if let response = response as? HTTPURLResponse { event["status"] = response.statusCode }
+        model.fileDiagnostics.record(event)
         if transfer.previewID == nil && isPDF {
             transfer.previewID = model.pdfPreview.begin(title: suggestedFilename)
         }
@@ -90,6 +94,7 @@ final class FileDownloads: NSObject, WKDownloadDelegate {
     func downloadDidFinish(_ download: WKDownload) {
         guard let transfer = transfers.removeValue(forKey: ObjectIdentifier(download)),
               let destination = transfer.destination else { return }
+        model.fileDiagnostics.record(["source": "wk-download", "result": "finished"])
         if let id = transfer.previewID {
             guard model.pdfPreview.item?.id == id else { removePartialFile(destination); return }
             do {
@@ -133,6 +138,7 @@ final class FileDownloads: NSObject, WKDownloadDelegate {
 
     func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
         guard let transfer = transfers.removeValue(forKey: ObjectIdentifier(download)) else { return }
+        model.fileDiagnostics.record(["source": "wk-download", "result": "failed", "code": (error as NSError).code])
         removePartialFile(transfer.destination)
         reportFailure(transfer, message: "附件下载失败：\(error.localizedDescription)")
     }
