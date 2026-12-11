@@ -134,7 +134,7 @@ jobs:
           test -d "$APP_PATH"
           MINIMUM_OS=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist")
           test "$MINIMUM_OS" = "16.0"
-          xcrun lipo -verify_arch arm64 "$APP_PATH/MuseShell"
+          xcrun lipo "$APP_PATH/MuseShell" -verify_arch arm64
           mkdir -p tmp/preview-validation/Payload
           cp -R "$APP_PATH" tmp/preview-validation/Payload/
           cd tmp/preview-validation
