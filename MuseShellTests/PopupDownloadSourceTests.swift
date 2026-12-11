@@ -6,12 +6,15 @@ import UIKit
 @MainActor
 final class PopupDownloadSourceTests: XCTestCase {
     func testClosingPopupAfterFailedNavigationReleasesWebView() async throws {
+        let unavailableServer = try LoopbackHTTPServer { _ in (200, [:], Data()) }
+        let unavailableURL = unavailableServer.url.appendingPathComponent("failed")
+        unavailableServer.stop()
         let server = try LoopbackHTTPServer { request in
             switch request.url?.path {
             case "/":
                 return (200, ["Content-Type": "text/html"], Data("<button onclick=\"window.open('/popup')\">Open</button>".utf8))
             case "/popup":
-                return (200, ["Content-Type": "text/html"], Data("<a href='http://127.0.0.1:1/failed'>Fail navigation</a>".utf8))
+                return (200, ["Content-Type": "text/html"], Data("<a href='\(unavailableURL.absoluteString)'>Fail navigation</a>".utf8))
             default: return (404, [:], Data())
             }
         }
