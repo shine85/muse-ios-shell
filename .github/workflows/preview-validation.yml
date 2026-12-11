@@ -48,6 +48,41 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
+      - name: Configure iOS 18.5 simulator Swift library search path
+        run: |
+          set -euo pipefail
+          mkdir -p tmp/preview-validation
+          xcrun simctl list runtimes --json > tmp/preview-validation/runtimes.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+
+          runtimes = json.loads(Path('tmp/preview-validation/runtimes.json').read_text())['runtimes']
+          matches = [runtime for runtime in runtimes if runtime.get('isAvailable') and runtime.get('version') == '18.5' and runtime['identifier'].startswith('com.apple.CoreSimulator.SimRuntime.iOS-')]
+          if len(matches) != 1:
+              raise SystemExit('Expected exactly one available iOS 18.5 runtime')
+          library_path = Path(matches[0]['bundlePath']) / 'Contents/Resources/RuntimeRoot/System/Cryptexes/OS/usr/lib/swift'
+          if not (library_path / 'libswiftWebKit.dylib').is_file():
+              raise SystemExit('iOS 18.5 Swift WebKit library is missing')
+          scheme_path = Path('MuseShell.xcodeproj/xcshareddata/xcschemes/MuseShell.xcscheme')
+          tree = ET.parse(scheme_path)
+          test_action = tree.getroot().find('TestAction')
+          if test_action is None:
+              raise SystemExit('Generated scheme has no TestAction')
+          launch_action = tree.getroot().find('LaunchAction')
+          if launch_action is None:
+              raise SystemExit('Generated scheme has no LaunchAction')
+          test_action.set('shouldUseLaunchSchemeArgsEnv', 'NO')
+          for action in (test_action, launch_action):
+              variables = action.find('EnvironmentVariables')
+              if variables is None:
+                  variables = ET.SubElement(action, 'EnvironmentVariables')
+              ET.SubElement(variables, 'EnvironmentVariable', key='DYLD_FALLBACK_LIBRARY_PATH', value=str(library_path), isEnabled='YES')
+          tree.write(scheme_path, encoding='utf-8', xml_declaration=True)
+          print('Applied WebKit issue 293831 workaround to test host and runner:', library_path)
+          PY
+
       - name: Run iOS preview tests
         timeout-minutes: 12
         run: |
