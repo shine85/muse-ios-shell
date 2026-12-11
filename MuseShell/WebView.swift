@@ -1640,6 +1640,12 @@ struct WebView: UIViewRepresentable {
         }
 
         @objc private func closePopup() {
+            if let popup = popupWebView {
+                let key = ObjectIdentifier(popup)
+                pendingMainFrameSources.removeValue(forKey: key)
+                provisionalMainFrameSources.removeValue(forKey: key)
+                downloadSources.removeAll { $0.webView === popup }
+            }
             popupViewController?.dismiss(animated: true)
             popupWebView = nil
             popupViewController = nil
