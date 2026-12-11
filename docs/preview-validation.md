@@ -2,9 +2,24 @@
 
 状态：2026-12-11 候选 `03c9f8ac9083e02bcc87db881d690242aa98f335` 已在隔离分支通过完整 CI，安装包与测试证据已下载核验。32 项 XCTest 全部通过，失败 0、跳过 0；三套 Node 与三套原生认证回归、Release 设备构建、打包及上传均成功。iOS 16.2 真机与真实 Muse 附件仍未验收。
 
-用户随后反馈 PDF、TXT、XLSX 可预览，Word 示例仅标题；App 内 Muse 下载提示“下载文件失败”，原文件无法取得。诊断只含认证数据，尚不能判定网页 renderer、文件生成或下载哪一层失败。新增附件诊断候选正在验证；原候选仍供对照，Word 未修复。新增两项原生诊断测试尚待 CI 执行，原有 32 项通过不能覆盖它们。
+用户随后反馈 PDF、TXT、XLSX 可预览，Word 示例仅标题；App 内 Muse 下载提示“下载文件失败”，原文件无法取得。原诊断只含认证数据，尚不能判定网页 renderer、文件生成或下载哪一层失败。新增附件诊断候选 `04e2ee6` 已通过全部 34 项 XCTest（含新增两项）、三套 Node/三套原生认证回归、设备构建和 IPA 校验；原候选仍供对照，Word 未修复。
 
 诊断候选的真机步骤：打开同一个 Word 示例并保持预览，点击一次下载，立即用齿轮中的原有“页面错误”入口导出。新报告必须包含 `filePreviewDiagnostics` 与 `fileSnapshotAvailable: true`；它只记录固定状态/MIME标签和几何，不需要手动保存原文件。失败 toast 即使消失，网络事件仍会留在有界内存记录中。拿到该报告后再按实际失败环节修复，不用认证日志或截图猜缩放。
+
+## 当前 Word 诊断候选
+
+| 项目 | 结果 |
+| --- | --- |
+| 构建提交 | `04e2ee6835be8dba13ee0a44cd84b2d7b29e833c` |
+| CI | run `48761547139` / attempt 1，全部 success |
+| 原生测试 | 34 个唯一测试，失败 0、跳过 0；日志逐项与源码比对 |
+| 本地 WebKit | 新诊断 7/7、既有桥接 13/13、布局 7/7 |
+| IPA | [MuseShell-word-diagnostics-unsigned.ipa](../build/word-diagnostics-04e2ee6/MuseShell-word-diagnostics-unsigned.ipa)，582078 字节 |
+| IPA SHA256 | `f84e5a80373fb0119c46fc92811e03ead6a07835acbece1d4bbe9fca44c1475d` |
+| 二进制 | arm64、最低 iOS 16.0、未签名 |
+| 证据 | [verification.json](../build/word-diagnostics-04e2ee6/verification.json)、原始 artifact ZIP、candidate.txt、SHA256SUMS.txt、CI/模拟器/设备日志 |
+
+两个 artifact ZIP 的 SHA256 与 GitHub digest 一致，IPA 与包内清单及本地交付副本一致。本地交付为同一 IPA 重命名；`original-SHA256SUMS.txt` 保留下载时的原始文件名。独立复核发现并已回归修正诊断注入顺序活性误报和吞未处理 fetch 拒绝的问题；未改认证/UA/预览渲染实现。已推送范围仍仅验证分支，main 保持 `1de5038`，未发布 Release/tag。真机实际故障未复现于夹具，候选目的仅为补齐证据。
 
 ## 已核验候选
 
@@ -27,7 +42,7 @@
 `.github/workflows/preview-validation.yml` 由 `codex/preview-validation` 分支 push 或手动触发，权限为 `contents: read`，不创建 Release/tag、不修改远端文件。固定 Xcode 16.4 与 iPhone 16 / iOS 18.5 模拟器；工具链或设备缺失会明确失败，不能把现代模拟器结果当 iOS 16.2 验收。
 
 1. 执行现有三套认证 Node 回归。
-2. 执行三套共享 HTTP 夹具的原生认证回归，再由 XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 32 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
+2. 执行三套共享 HTTP 夹具的原生认证回归，再由 XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 34 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
 3. 不设置该条件，构建最低 iOS 16.0 的 Release arm64 设备包。
 4. 上传未签名 IPA、SHA256SUMS、构建 SHA/运行编号与测试证据，保留 14 天；任一步失败不会交付 IPA。
 

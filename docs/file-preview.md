@@ -4,7 +4,7 @@
 
 2026-12-11 用户已报告 PDF、TXT、XLSX 可预览，Muse 生成的 Word 示例仅显示标题，点击下载提示“下载文件失败”；报告没有源码 SHA，不代填全部真机验收。现有认证诊断没有附件结构和失败请求，普通 Word iframe 夹具未复现。新增 `FilePreviewDiagnostics` 仅补取证：保留 fetch/XHR 原调用和返回，不重放、不读响应正文；记录失败状态与下载点击后短时间内的响应 MIME、耗时，以及 WKDownload/本地桥阶段。导出时读取有界同源预览几何（含固定页、标题、段落、裁剪、zoom），跨源/opaque 明确标记不可读。记录不含正文、文件名、地址、请求头或凭据，原生再次白名单清理，内存仅保留 64 条；“下载文件失败”只导出是否可见。此诊断候选不宣称已修复 Word。
 
-fetch 观察器返回观察链，成功仍交付原 Response，拒绝仍传播原错误；不承诺与底层 fetch 的 Promise 身份相等。新增 7 项真实 WebKit 回归先红后绿，覆盖单次 POST/正文/403、XHR、Word MIME、DOM 几何脱敏、认证观察器注入顺序和未处理拒绝通知；既有桥接 13/13、布局 7/7、三套认证回归仍通过。新增原生导出/清理两测需隔离 CI。
+fetch 观察器返回观察链，成功仍交付原 Response，拒绝仍传播原错误；不承诺与底层 fetch 的 Promise 身份相等。新增 7 项真实 WebKit 回归先红后绿，覆盖单次 POST/正文/403、XHR、Word MIME、DOM 几何脱敏、认证观察器注入顺序和未处理拒绝通知；既有桥接 13/13、布局 7/7、三套认证回归仍通过。诊断候选 `04e2ee6` 已在 run `48761547139` 通过全部 34 项 XCTest（含新增导出/清理两测）、认证回归与设备构建；安装包与证据已核验，详见交付文档。Word 根因与真机诊断仍待用户复现。
 
 | 内容形态 | 当前处理 | 验证边界 |
 | --- | --- | --- |
@@ -52,7 +52,7 @@ xcodebuild -project MuseShell.xcodeproj -scheme MuseShell \
   CODE_SIGNING_ALLOWED=NO test
 ```
 
-当前原生 XCTest 共 32 项，已在 Xcode 16.4 / iOS 18.5 的 CI 实际全部通过，失败 0、跳过 0。模拟器名称应使用本机实际已安装的设备；`MuseShellTests` 包含真实三页 PDF 解析、混合/旋转页面几何、末页可达、缩放恢复、身份失效、popup 上层呈现和失败导航后关闭释放、原 POST/307/Cookie 下载、普通同名附件隔离及普通附件嗅探为 PDF 后父 frame 移除测试。完整日志和验收状态见 `preview-validation.md`。
+当前原生 XCTest 共 34 项，已在 Xcode 16.4 / iOS 18.5 的 CI 实际全部通过，失败 0、跳过 0。模拟器名称应使用本机实际已安装的设备；`MuseShellTests` 包含真实三页 PDF 解析、混合/旋转页面几何、末页可达、缩放恢复、身份失效、popup 上层呈现和失败导航后关闭释放、原 POST/307/Cookie 下载、普通同名附件隔离、普通附件嗅探为 PDF 后父 frame 移除，以及诊断脱敏和真实网页导出测试。完整日志和验收状态见 `preview-validation.md`。
 
 剩余验收为 iOS 16.2 App 中的真实 Muse 附件：多页 PDF 末页、窄屏/横竖屏适宽与双指缩放、关闭回聊天；实际文本/Office/表格/媒体 viewer 与跨源 iframe；获取失败、取消、迟到结果和并发。浏览器与原生 fixture 结果不代表这些线上内容已全部验收。
 
