@@ -138,5 +138,5 @@ final class DocumentContentController: UIViewController, QLPreviewControllerData
         guard let file, index == 0 else { preconditionFailure("Quick Look 请求了不存在的附件") }
         return file as NSURL
     }
-    func previewController(_ controller: QLPreviewController, editingModeFor previewItem: QLPreviewItem) -> QLPreviewItemEditingMode { .disabled }
+    nonisolated func previewController(_ controller: QLPreviewController, editingModeFor previewItem: QLPreviewItem) -> QLPreviewItemEditingMode { .disabled }
 }

@@ -218,7 +218,7 @@ final class PDFPreviewTests: XCTestCase {
 
     private func findScrollView(in view: UIView) -> UIScrollView? {
         if let scrollView = view as? UIScrollView { return scrollView }
-        return view.subviews.lazy.compactMap { findScrollView(in: $0) }.first
+        return view.subviews.lazy.compactMap { self.findScrollView(in: $0) }.first
     }
 
     private func assertFailed(_ store: PDFPreviewStore, file: StaticString = #filePath, line: UInt = #line) {
