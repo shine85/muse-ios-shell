@@ -1366,8 +1366,9 @@ struct WebView: UIViewRepresentable {
             return CGRect(x: x, y: y, width: width, height: height)
         }
 
-        private func adopt(_ download: WKDownload, webView: WKWebView, frame: WKFrameInfo?) {
-            guard let frame, let request = download.originalRequest, let url = request.url else { fileDownloads.attach(download); return }
+        private func adopt(_ download: WKDownload, webView: WKWebView, source: DownloadSource?) {
+            guard let source else { fileDownloads.attach(download); return }
+            let frame = source.frame
             fileDownloads.attach(download, source: { [weak self, weak webView] title, reply in
                 guard let self, let webView else { reply(nil); return }
                 let id = UUID(), key = id.uuidString
@@ -1375,7 +1376,7 @@ struct WebView: UIViewRepresentable {
                 self.model.documentPreview.begin(title: title, inline: true, id: id)
                 self.localPreviews[key] = LocalPreview(frame: frame, webView: webView, previewID: nil, documentID: id)
                 self.inlineDocuments.register(id, key: key, frame: frame, webView: webView)
-                webView.callAsyncJavaScript("return !!(window.__museClaimFileDownload && window.__museClaimFileDownload(id,url,method));", arguments: ["id": key, "url": url.absoluteString, "method": request.httpMethod ?? "GET"], in: frame, in: .page) { result in
+                webView.callAsyncJavaScript("return !!(window.__museClaimFileDownload && window.__museClaimFileDownload(id,url,method));", arguments: ["id": key, "url": source.url.absoluteString, "method": source.method], in: frame, in: .page) { result in
                     guard self.model.documentPreview.items[id] != nil else { reply(id); return }
                     guard case .success(let value) = result, value as? Bool == true else { self.model.documentPreview.dismiss(id); reply(nil); return }
                     webView.callAsyncJavaScript("window.dispatchEvent(new Event('resize'));", arguments: [:], in: frame, in: .page, completionHandler: nil)
@@ -1392,14 +1393,22 @@ struct WebView: UIViewRepresentable {
             let time: Date
         }
         private var downloadSources: [DownloadSource] = []
+        private var pendingMainFrameSources: [ObjectIdentifier: DownloadSource] = [:]
+        private var provisionalMainFrameSources: [ObjectIdentifier: DownloadSource] = [:]
 
-        private func takeDownloadFrame(_ download: WKDownload, webView: WKWebView) -> WKFrameInfo? {
+        private func takeDownloadSource(_ download: WKDownload, webView: WKWebView, isMainFrame: Bool) -> DownloadSource? {
+            if isMainFrame {
+                let key = ObjectIdentifier(webView)
+                pendingMainFrameSources.removeValue(forKey: key)
+                guard let source = provisionalMainFrameSources.removeValue(forKey: key), Date().timeIntervalSince(source.time) <= 30 else { return nil }
+                return source
+            }
             downloadSources.removeAll { Date().timeIntervalSince($0.time) > 30 }
             guard let request = download.originalRequest, let url = request.url else { return nil }
             let matches = downloadSources.filter { $0.webView === webView && $0.url == url && $0.method == (request.httpMethod ?? "GET") }
             downloadSources.removeAll { $0.webView === webView && $0.url == url && $0.method == (request.httpMethod ?? "GET") }
             // 同请求并发时无法证明来源，明确使用补充阅读页。
-            return matches.count == 1 ? matches[0].frame : nil
+            return matches.count == 1 ? matches[0] : nil
         }
 
         func observe(_ webView: WKWebView) {
@@ -1466,7 +1475,14 @@ struct WebView: UIViewRepresentable {
 
             if navigationAction.navigationType == .linkActivated || navigationAction.navigationType == .formSubmitted {
                 downloadSources.removeAll { Date().timeIntervalSince($0.time) > 30 }
-                downloadSources.append(DownloadSource(webView: webView, frame: navigationAction.sourceFrame, url: target, method: navigationAction.request.httpMethod ?? "GET", time: Date()))
+                let source = DownloadSource(webView: webView, frame: navigationAction.sourceFrame, url: target, method: navigationAction.request.httpMethod ?? "GET", time: Date())
+                if navigationAction.targetFrame?.isMainFrame == true {
+                    pendingMainFrameSources[ObjectIdentifier(webView)] = source
+                } else {
+                    downloadSources.append(source)
+                }
+            } else if navigationAction.targetFrame?.isMainFrame == true {
+                pendingMainFrameSources.removeValue(forKey: ObjectIdentifier(webView))
             }
             decisionHandler(.allow)
         }
@@ -1493,11 +1509,14 @@ struct WebView: UIViewRepresentable {
 
         // Adopt the original WebKit request, including redirects, method and session.
         func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
-            adopt(download, webView: webView, frame: navigationAction.sourceFrame)
+            let source = navigationAction.request.url.map {
+                DownloadSource(webView: webView, frame: navigationAction.sourceFrame, url: $0, method: navigationAction.request.httpMethod ?? "GET", time: Date())
+            }
+            adopt(download, webView: webView, source: source)
         }
 
         func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
-            adopt(download, webView: webView, frame: takeDownloadFrame(download, webView: webView))
+            adopt(download, webView: webView, source: takeDownloadSource(download, webView: webView, isMainFrame: navigationResponse.isForMainFrame))
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
@@ -1525,11 +1544,17 @@ struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+            // 一个主 frame 的整条导航共用最初的来源，307/302 后不以最终 URL 猜附件位置。
+            let key = ObjectIdentifier(webView)
+            provisionalMainFrameSources[key] = pendingMainFrameSources.removeValue(forKey: key)
             guard webView === model.webView else { return }
             authCompatibility?.cancelForNavigation()
         }
 
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+            let key = ObjectIdentifier(webView)
+            pendingMainFrameSources.removeValue(forKey: key)
+            provisionalMainFrameSources.removeValue(forKey: key)
             guard webView === model.webView else { return }
             authCompatibility?.documentDidCommit()
         }

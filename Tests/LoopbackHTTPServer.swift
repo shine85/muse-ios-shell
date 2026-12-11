@@ -10,6 +10,7 @@ final class LoopbackHTTPServer {
     private final class State {
         let descriptor: Int32
         let lock = NSLock()
+        let handlerQueue = DispatchQueue(label: "LoopbackHTTPServer.handler")
         var stopped = false
         var requests: [URLRequest] = []
         init(_ descriptor: Int32) { self.descriptor = descriptor }
@@ -49,20 +50,24 @@ final class LoopbackHTTPServer {
             while !state.isStopped() {
                 let connection = accept(descriptor, nil, nil)
                 if connection < 0 { break }
-                defer { Darwin.close(connection) }
-                var enabled: Int32 = 1
-                setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
-                var timeout = timeval(tv_sec: 5, tv_usec: 0)
-                setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-                setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-                do {
-                    let request = try Self.readRequest(connection, baseURL: baseURL)
-                    state.lock.lock(); state.requests.append(request); state.lock.unlock()
-                    let (status, headers, body) = try handler(request)
-                    Self.respond(connection, status: status, headers: headers, body: body)
-                } catch {
-                    Self.respond(connection, status: 500, headers: [:], body: Data("Local fixture rejected request".utf8))
-                    FileHandle.standardError.write(Data("Loopback HTTP fixture failure: \(error.localizedDescription)\n".utf8))
+                DispatchQueue.global(qos: .userInitiated).async {
+                    defer { Darwin.close(connection) }
+                    var enabled: Int32 = 1
+                    setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
+                    var timeout = timeval(tv_sec: 5, tv_usec: 0)
+                    setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+                    setsockopt(connection, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+                    do {
+                        let request = try Self.readRequest(connection, baseURL: baseURL)
+                        let (status, headers, body) = try state.handlerQueue.sync {
+                            state.lock.lock(); state.requests.append(request); state.lock.unlock()
+                            return try handler(request)
+                        }
+                        Self.respond(connection, status: status, headers: headers, body: body)
+                    } catch {
+                        Self.respond(connection, status: 500, headers: [:], body: Data("Local fixture rejected request".utf8))
+                        FileHandle.standardError.write(Data("Loopback HTTP fixture failure: \(error.localizedDescription)\n".utf8))
+                    }
                 }
             }
         }

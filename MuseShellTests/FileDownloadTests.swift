@@ -227,4 +227,16 @@ private final class DownloadTraceDelegate: NSObject, WKNavigationDelegate, WKScr
         print("Fixture navigation error: \(error)")
         coordinator.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
     }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        coordinator.webView(webView, didStartProvisionalNavigation: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        coordinator.webView(webView, didCommit: navigation)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        coordinator.webView(webView, didFinish: navigation)
+    }
 }

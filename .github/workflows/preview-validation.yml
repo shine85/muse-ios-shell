@@ -45,6 +45,14 @@ jobs:
       - name: Install XcodeGen on disposable runner
         run: brew install xcodegen
 
+      - name: Verify shared HTTP fixture with native authentication tests
+        timeout-minutes: 6
+        run: |
+          set -euo pipefail
+          bash Scripts/run-legacy-auth-bridge-tests.sh
+          bash Scripts/run-postlogin-tests.sh
+          bash Scripts/run-auth-diagnostics-tests.sh
+
       - name: Generate Xcode project
         run: xcodegen generate --spec project.yml
 
