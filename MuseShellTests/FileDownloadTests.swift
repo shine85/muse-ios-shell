@@ -159,9 +159,9 @@ final class FileDownloadTests: XCTestCase {
         return view.subviews.contains { containsText($0, text: text) }
     }
 
-    private func makeWebView() -> (WebViewModel, WebView.Coordinator, WKWebView, UIWindow) {
+    private func makeWebView() -> (WebViewModel, DownloadTraceDelegate, WKWebView, UIWindow) {
         let model = WebViewModel()
-        let coordinator = WebView.Coordinator(model: model)
+        let coordinator = DownloadTraceDelegate(coordinator: WebView.Coordinator(model: model))
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 844), configuration: configuration)
@@ -190,5 +190,41 @@ final class FileDownloadTests: XCTestCase {
         UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 612, height: 792)).pdfData { context in
             for page in 1...3 { context.beginPage(); ("Page \(page)" as NSString).draw(at: CGPoint(x: 30, y: 30), withAttributes: [.font: UIFont.systemFont(ofSize: 24)]) }
         }
+    }
+}
+
+/// Logs only controlled loopback fixture requests, never production traffic.
+@MainActor
+private final class DownloadTraceDelegate: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    private let coordinator: WebView.Coordinator
+    init(coordinator: WebView.Coordinator) { self.coordinator = coordinator }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        coordinator.userContentController(userContentController, didReceive: message)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+        print("Fixture action: \(action.navigationType.rawValue) \(action.request.httpMethod ?? "GET") \(action.request.url?.absoluteString ?? "nil")")
+        coordinator.webView(webView, decidePolicyFor: action, decisionHandler: decisionHandler)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        print("Fixture response: \(response.response.mimeType ?? "nil") \(response.response.url?.absoluteString ?? "nil")")
+        coordinator.webView(webView, decidePolicyFor: response, decisionHandler: decisionHandler)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        print("Fixture action download: \(download.originalRequest?.httpMethod ?? "nil") \(download.originalRequest?.url?.absoluteString ?? "nil")")
+        coordinator.webView(webView, navigationAction: navigationAction, didBecome: download)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        print("Fixture response download: \(download.originalRequest?.httpMethod ?? "nil") \(download.originalRequest?.url?.absoluteString ?? "nil")")
+        coordinator.webView(webView, navigationResponse: navigationResponse, didBecome: download)
+    }
+
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        print("Fixture navigation error: \(error)")
+        coordinator.webView(webView, didFailProvisionalNavigation: navigation, withError: error)
     }
 }

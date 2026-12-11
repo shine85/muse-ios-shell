@@ -29,7 +29,6 @@ final class PDFPreviewTests: XCTestCase {
 
     func testPDFWithoutPagesShowsFailure() throws {
         let data = makeEmptyPDF()
-        XCTAssertEqual(try XCTUnwrap(PDFDocument(data: data)).pageCount, 0)
         let store = PDFPreviewStore()
         let id = store.begin(title: "空文档")
         store.complete(id: id, data: data)

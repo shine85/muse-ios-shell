@@ -80,10 +80,10 @@ final class FilePresentationTests: XCTestCase {
         try Data("hello".utf8).write(to: file)
         model.documentPreview.complete(id: id, file: file, mimeType: "text/plain")
         defer { model.documentPreview.dismiss(id); model.finishShare(file) }
-        await settle()
+        try await waitUntil { anchor.presentedViewController?.viewIfLoaded?.window != nil && anchor.presentedViewController?.isBeingPresented == false }
         let reader = try XCTUnwrap(anchor.presentedViewController)
         model.shareDocument(id)
-        await settle()
+        try await waitUntil { reader.presentedViewController is UIActivityViewController }
         XCTAssertTrue(anchor.presentedViewController === reader)
         XCTAssertTrue(reader.presentedViewController is UIActivityViewController)
         XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
@@ -91,5 +91,11 @@ final class FilePresentationTests: XCTestCase {
 
     private func settle() async {
         try? await Task.sleep(nanoseconds: 650_000_000)
+    }
+
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(8)
+        while !condition(), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertTrue(condition(), "阅读或分享呈现超时")
     }
 }
