@@ -181,7 +181,8 @@ final class FileDownloadTests: XCTestCase {
     }
 
     private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(8)
+        // Cold WebKit networking startup exceeded eight seconds on the CI simulator.
+        let deadline = Date().addingTimeInterval(30)
         while !condition(), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertTrue(condition(), "附件结果超时")
     }
