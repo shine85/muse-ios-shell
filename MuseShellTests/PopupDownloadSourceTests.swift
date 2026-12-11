@@ -35,9 +35,12 @@ final class PopupDownloadSourceTests: XCTestCase {
         defer { window.isHidden = true; withExtendedLifetime(coordinator) {} }
         chat.load(URLRequest(url: server.url))
         try await waitUntil { !chat.isLoading && chat.url == server.url }
+        print("Popup fixture: chat loaded")
         _ = try await chat.evaluateJavaScript("document.querySelector('button').click()")
         try await waitUntil { observer.popup?.url?.path == "/popup" && observer.popup?.isLoading == false }
+        print("Popup fixture: popup loaded")
         try await failAndClosePopup(observer, coordinator: coordinator)
+        print("Popup fixture: failed navigation observed and close requested")
         try await waitUntil { root.presentedViewController == nil && observer.popup == nil }
         XCTAssertNotNil(model.webView, "Closing the popup must preserve the chat")
     }
@@ -49,10 +52,10 @@ final class PopupDownloadSourceTests: XCTestCase {
         coordinator.webViewDidClose(popup)
     }
 
-    private func waitUntil(_ condition: () -> Bool) async throws {
+    private func waitUntil(file: StaticString = #filePath, line: UInt = #line, _ condition: () -> Bool) async throws {
         let deadline = Date().addingTimeInterval(15)
         while !condition(), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
-        XCTAssertTrue(condition(), "Popup navigation or release timed out")
+        XCTAssertTrue(condition(), "Popup navigation or release timed out", file: file, line: line)
         if !condition() { throw URLError(.timedOut) }
     }
 }
