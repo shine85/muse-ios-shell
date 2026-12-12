@@ -1,10 +1,12 @@
 # 预览候选的验证与交付
 
-2026-12-13 当前候选：1.1.5（115），前轮原生取证确认新增UIHosting测试的WebView为0×0，两段布局脚本已激活；39测中其余38通过。本轮将测试窗口接入现有scene，给SwiftUI宿主明确尺寸，并先断言WebView的430×873布局，再验证Word适宽与末段；产品逻辑不因该夹具问题改动。新CI与IPA待验证。用户确认上一包 de067fa 的 Word 直接预览没有改善；视频、下载正常，当前未再出现“出错了，重试”。此前的 flex 高度修复不足以覆盖实际入口，不作为真机成功证据。
+2026-12-13 当前交付候选：**1.1.5（115）**，提交 d2edb1828d0dce46b61fafd6f67e8c265110afd5，隔离 CI 49002808314 全部成功。IPA：[MuseShell-preview-validation-unsigned.ipa](../build/preview-validation-d2edb18/MuseShell-preview-validation-unsigned.ipa)，586263 字节，SHA256 210f5fe638338d1f05ab03ee01a1f4caa120db4d19252dd2ae7262e757b455b9。已核对 Bundle 版本/build、arm64、最低 iOS16.0、无签名；需按用户既有方式签名安装。candidate/evidence 两 ZIP 摘要均与 GitHub digest 一致，原始日志和 xcresult 均已保存；[verification.json](../build/preview-validation-d2edb18/verification.json) 记录完整交付核验。
+
+39 个唯一 XCTest 与当前源码逐项一致，失败0、跳过0；新增完整生产 WebView 的 Word 适宽与末段可达用例耗时0.600秒通过，三套原生认证及 Release 设备构建通过。前轮新增UIHosting夹具为0×0，已通过scene、显式尺寸及宿主尺寸断言修正；原Word断言保留。用户确认上一包de067fa的Word没有改善，本候选实际iPhone效果仍待验收。视频、下载正常，当前无“出错了，重试”；本轮不改这些请求链路及UA/认证。
 
 本轮用两段生产脚本组合复现：仅带 docx-container 的父容器没有被 PreviewLayout 顶层根选择器识别，iframe 高度停在 248px；补齐识别后，旧菜单兼容 CSS 又把 iframe 强制为视口宽度，覆盖布局脚本按容器算出的 390px。现将 docx-container 纳入布局根，删除旧菜单脚本的 Word 尺寸 CSS 和子 iframe 泛化 zoom，让 PreviewLayout 统一负责预览布局。已有 Word 高度、flex 恢复和文档重写处理继续保留。
 
-新回归已观察两阶段失败后通过，完整 WebKit 布局 14/14、桥接 25/25、诊断 10/10、认证 Node 三套、版本单测 5/5 通过，独立只读复核无阻塞。新增真实生产 WebView 原生回归，预期总计 39 项 XCTest，尚待 macOS CI；实际 iOS 16.2 Word 效果未验收。菜单和错误报告直接读取 Bundle 版本与 build；三套构建工作流拒绝相对父提交复用或降低任一版本字段，同 SHA 的失败重跑仍属同一候选。
+新回归已观察两阶段失败后通过，完整 WebKit 布局 14/14、桥接 25/25、诊断 10/10、认证 Node 三套、版本单测 5/5 通过，独立只读复核无阻塞。菜单和错误报告直接读取 Bundle 版本与 build；三套构建工作流拒绝相对父提交复用或降低任一版本字段，同 SHA 的失败重跑仍属同一候选。构建保留既有警告，不等于零警告；iOS18.5模拟器结果不代替iOS16.2真机Word验收。
 
 2026-12-12 历史候选：`8b039985d12d968a35472bb4bc678a18948ae5b8`，隔离 CI run `48963090887` 全部成功。IPA：[MuseShell-preview-validation-unsigned.ipa](../build/preview-validation-8b03998/MuseShell-preview-validation-unsigned.ipa)，585214 字节，SHA256 `73a1dc265430e76eeca3f0033ff687f624853633230ab6c74b01f86cd9589492`；arm64、最低 iOS 16.0、未签名，需用用户既有签名方式安装。37 个唯一 XCTest 与源码逐项相等，失败 0、跳过 0；三套 Node/三套原生认证及 Release 设备构建通过。两个原始 artifact ZIP 摘要与 GitHub digest 一致；IPA 与包内 SHA256SUMS 及 candidate.txt 匹配。证据：[verification.json](../build/preview-validation-8b03998/verification.json)、同目录 CI/模拟器/设备日志、原始 ZIP 与 xcresult。构建仍有既有警告，不等于零警告；iOS 16.2 真机未验收。
 
