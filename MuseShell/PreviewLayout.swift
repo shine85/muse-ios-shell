@@ -118,6 +118,7 @@ enum PreviewLayout {
         watch(parent);
       }
       function fitFrame(frame, root) {
+        release(frame);
         // Only a readable preview document can opt into content-sized Word layout.
         var doc = null;
         if (frame.tagName === 'IFRAME') {
@@ -157,7 +158,12 @@ enum PreviewLayout {
         var height = wordHeight(doc);
         var frameStyle = frame.ownerDocument.defaultView.getComputedStyle(frame);
         var border = (parseFloat(frameStyle.borderTopWidth) || 0) + (parseFloat(frameStyle.borderBottomWidth) || 0);
-        if (height > 0) frame.style.setProperty('height',(Math.ceil(height)+border)+'px');
+        if (height > 0) {
+          // A column flex viewer must not shrink the readable document back to
+          // its old slot height after the paper has been measured.
+          setOwned(frame, {'flex-shrink':'0'});
+          frame.style.setProperty('height',(Math.ceil(height)+border)+'px');
+        }
       }
       function wordHeight(doc) {
         var height = 0;

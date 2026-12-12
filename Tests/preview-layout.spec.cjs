@@ -144,6 +144,26 @@ test('bordered Word frame contains its content and percentage minimum height set
   assert.equal(await page.locator('#word').evaluate(el=>el.clientHeight),height);
 });
 
+// The viewer scales a short flex slot to fill its width. A content-sized iframe
+// must not shrink back to the slot's old height and hide the table/end section.
+test('Word frame keeps its content height inside a scaled flex viewer',async page=>{
+  await page.setViewportSize({width:430,height:873});
+  const html=wordHTML.replace('padding:30px 0','padding:30px').replace('margin-top:700px','margin-top:420px');
+  await install(page,'<button id=toolbar style="height:60px;font-size:16px">Word 示例</button><div data-file-preview style="width:430px;height:813px;overflow:hidden"><div id=slot style="width:430px;height:248px;display:flex;flex-direction:column;overflow:auto;transform:scale(2.0558);transform-origin:0 0"><iframe id=word style="border:0;width:430px;height:248px" srcdoc="'+html.replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'"></iframe></div></div>');
+  await eventually(page,()=>{const f=document.querySelector('#word');return f.clientHeight>=539 && f.contentDocument.querySelector('#last').getBoundingClientRect().bottom<f.contentWindow.innerHeight;},'flex viewer shrank Word frame and clipped its final section');
+  const v=await page.evaluate(()=>{const f=document.querySelector('#word'),slot=document.querySelector('#slot'),end=f.contentDocument.querySelector('#last').getBoundingClientRect();slot.scrollTop=Math.ceil(end.bottom-slot.clientHeight)+1;const fr=f.getBoundingClientRect(),sr=slot.getBoundingClientRect(),scale=fr.height/f.clientHeight;return{height:f.clientHeight,scroll:slot.scrollTop,lastTop:fr.top+end.top*scale,lastBottom:fr.top+end.bottom*scale,slotTop:sr.top,slotBottom:sr.bottom,scale:slot.style.transform,font:getComputedStyle(document.querySelector('#toolbar')).fontSize};});
+  assert.ok(v.height>=539 && v.scroll>0 && v.lastTop>=v.slotTop-1 && v.lastBottom<=v.slotBottom+1,JSON.stringify(v));
+  assert.equal(v.scale,'scale(2.0558)');assert.equal(v.font,'16px');
+});
+
+test('Word frame flex ownership ends when its document becomes ordinary content',async page=>{
+  await page.setViewportSize({width:430,height:873});
+  await install(page,'<div data-file-preview style="width:430px"><div style="height:248px;display:flex;flex-direction:column;overflow:auto"><iframe id=word style="border:0;width:430px;height:248px;flex-shrink:0.6!important" srcdoc="'+wordHTML.replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'"></iframe></div></div>');
+  await eventually(page,()=>document.querySelector('#word').clientHeight>=617,'Word frame did not keep its content height');
+  await page.locator('#word').evaluate(f=>{f.contentDocument.open();f.contentDocument.write('<p>Ordinary content</p>');f.contentDocument.close();});
+  await eventually(page,()=>{const s=document.querySelector('#word').style;return s.getPropertyValue('flex-shrink')==='0.6' && s.getPropertyPriority('flex-shrink')==='important';},'ordinary iframe kept Word flex ownership');
+});
+
 (async () => {
   const engine = process.env.PREVIEW_BROWSER || 'webkit';
   const browser = await playwright[engine].launch({headless:true});

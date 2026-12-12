@@ -1,5 +1,7 @@
 # 预览候选的验证与交付
 
+2026-12-12 Word 截断修复正在验证：19:29 报告显示正文 27 段仍在，内容高 538.83px，子 iframe viewport 却仅 248px。已有 viewer 缩放的短 column flex 容器在真实 WebKit 中复现了同组外框几何；Word iframe 现在保留测得的内容高度，避免 flex 再次压缩。同一 frame 改普通内容时恢复原样式及优先级；末段同时验证滚动后的上下可见边界。新增回归先红后绿，完整布局 13/13、桥接 25/25、诊断 10/10、认证 Node 三套通过，新增真实 WK 用例待本轮 CI。视频由用户确认目前不黑屏；新报告记录四次 playing、无媒体 error。间歇页面错误仍未证实解决：本份 token 两次 200，WebSocket 有 4008/1006 后重连 opened，不能把旧 token401 当作本次确定原因。下方历史候选及历史故障记录保留为对照。
+
 2026-12-12 最新候选：`8b039985d12d968a35472bb4bc678a18948ae5b8`，隔离 CI run `48963090887` 全部成功。IPA：[MuseShell-preview-validation-unsigned.ipa](../build/preview-validation-8b03998/MuseShell-preview-validation-unsigned.ipa)，585214 字节，SHA256 `73a1dc265430e76eeca3f0033ff687f624853633230ab6c74b01f86cd9589492`；arm64、最低 iOS 16.0、未签名，需用用户既有签名方式安装。37 个唯一 XCTest 与源码逐项相等，失败 0、跳过 0；三套 Node/三套原生认证及 Release 设备构建通过。两个原始 artifact ZIP 摘要与 GitHub digest 一致；IPA 与包内 SHA256SUMS 及 candidate.txt 匹配。证据：[verification.json](../build/preview-validation-8b03998/verification.json)、同目录 CI/模拟器/设备日志、原始 ZIP 与 xcresult。构建仍有既有警告，不等于零警告；iOS 16.2 真机未验收。
 
 本次下载修复：真实 WebKit 复现隐藏临时 `<a download>` 被当成原位来源、移除后取消 blob 读取。现在来源判断由 `canMount` 统一用于读取、HTTP 来源认领和已有阅读区布局：隐藏、透明或零尺寸来源使用已有补充阅读页，正常离屏附件与重新设为可见的子容器仍原位展示；离开来源页面仍清理对应预览。新增 WKWebView 集成用例已实际读取七种临时链接文件并验证 pagehide 清理；本地完整 WebKit 桥接 25/25、布局 11/11、诊断 10/10 与认证三套通过，独立复审通过。该修复不等于已证明用户每次下载失败都由此引起；即时释放 blob URL、真实 Muse 下载、视频黑屏和 token 401 仍需分别验收。候选继续包含下述 Word 布局修复，UA、认证和 HTTP 请求路由未改。

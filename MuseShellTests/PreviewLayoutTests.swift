@@ -32,6 +32,32 @@ final class PreviewLayoutTests: XCTestCase {
         XCTAssertEqual(reachable, true)
     }
 
+    func testWordContentHeightSurvivesScaledFlexViewerAndEndIsReachable() async throws {
+        let html = "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{margin:0}</style><button id=toolbar style='height:60px;font-size:16px'>Word</button><div data-file-preview style='width:430px;height:813px;overflow:hidden'><div id=slot style='width:430px;height:248px;display:flex;flex-direction:column;overflow:auto;transform:scale(2.0558);transform-origin:0 0'><iframe id=word style='border:0;width:430px;height:248px'></iframe></div></div>"
+        let server = try LoopbackHTTPServer { _ in
+            (200, ["Content-Type": "text/html"], Data(html.utf8))
+        }
+        defer { server.stop() }
+        let configuration = WKWebViewConfiguration()
+        configuration.userContentController.addUserScript(WKUserScript(source: PreviewLayout.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+        let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 430, height: 873), configuration: configuration)
+        let window = UIWindow(frame: webView.frame)
+        let host = UIViewController()
+        window.rootViewController = host
+        host.view.addSubview(webView)
+        window.isHidden = false
+        defer { window.isHidden = true }
+        webView.load(URLRequest(url: server.url))
+        try await waitUntil(webView, expression: "document.readyState==='complete' && !!document.querySelector('#word')")
+        let word = "<style>html,body{margin:0}.docx-wrapper{padding:30px;display:flex;flex-direction:column;align-items:center}.docx{box-sizing:border-box;flex:none;width:816px;height:1056px;padding:96px;overflow:hidden}</style><div class=docx-wrapper><section class=docx><p>First paragraph</p><p id=last style='margin-top:420px'>Last paragraph</p></section></div>"
+        _ = try await webView.callAsyncJavaScript("const doc=document.querySelector('#word').contentDocument;doc.open();doc.write(html);doc.close();", arguments: ["html": word], in: nil, contentWorld: .page)
+        try await waitUntil(webView, expression: "(() => {const f=document.querySelector('#word'),p=f.contentDocument.querySelector('#last');return p && f.clientHeight>=539 && p.getBoundingClientRect().bottom<f.contentWindow.innerHeight;})()")
+        let reachable = try await webView.evaluateJavaScript("(() => {const f=document.querySelector('#word'),s=document.querySelector('#slot'),end=f.contentDocument.querySelector('#last').getBoundingClientRect();s.scrollTop=Math.ceil(end.bottom-s.clientHeight)+1;const r=f.getBoundingClientRect(),sr=s.getBoundingClientRect(),scale=r.height/f.clientHeight;return s.scrollTop>0 && r.top+end.top*scale>=sr.top-1 && r.top+end.bottom*scale<=sr.bottom+1 && s.style.transform==='scale(2.0558)' && getComputedStyle(document.querySelector('#toolbar')).fontSize==='16px';})()") as? Bool
+        XCTAssertEqual(reachable, true)
+        _ = try await webView.callAsyncJavaScript("const doc=document.querySelector('#word').contentDocument;doc.open();doc.write('<p>Ordinary content</p>');doc.close();", arguments: [:], in: nil, contentWorld: .page)
+        try await waitUntil(webView, expression: "document.querySelector('#word').style.getPropertyValue('flex-shrink')===''")
+    }
+
     private func waitUntil(_ webView: WKWebView, expression: String) async throws {
         let deadline = Date().addingTimeInterval(30)
         while Date() < deadline {
