@@ -1,5 +1,7 @@
 # 预览候选的验证与交付
 
+2026-12-12 交付：提交 `a79a5a0022cb90f63458fab75f9c3cd6ae8fb284` 的隔离 CI run `48933678090` 已全绿。36 项 XCTest、三套 Node/三套原生认证、iOS 16.0 arm64 未签名设备构建、打包和证据上传全部成功；上一轮唯一的 `evaluateJavaScript` 测试夹具类型错误已修正。新 IPA 位于 `build/preview-validation-a79a5a0/MuseShell-preview-validation-a79a5a0-unsigned.ipa`，584562 字节，SHA256 `dc665d06e017f928fdcffd066b46bef9ba075ed8ee77e58ab072adf3c980bd4a`。
+
 2026-12-12 进展：用户确认安装的是 `04e2ee6` 附件诊断 IPA，PDF 正常；两份新报告显示 Word 的 27 段已渲染，但 816×1056 的纸张在 430 像素 frame 内左移至 x=-193，frame 高度仅 71/147。离线 WebKit 复现了同源 iframe 通过 `document.open/write` 替换文档后，旧安装标记保留而监听失效的问题。当前修改按实际文档根重建布局观察，Word frame 按适配后的内容高度更新，并限制外框不超过预览根；网页自有缩放与沙盒内部布局继续保留。布局 11/11、附件桥 13/13、诊断 10/10 和三套认证 Node 回归通过；隔离 CI 首轮已执行 36 项原生测试，其中 35 项通过，唯一失败是测试表达式把 `appendChild` 返回的 DOM 节点交给 `evaluateJavaScript`，不是应用断言失败，已改为显式返回布尔值。
 
 本轮新增媒体/下载取证：诊断记录 video/audio 的固定播放阶段、readyState/networkState、媒体错误码，以及短暂“下载文件失败”提示；页面结构快照记录媒体节点的尺寸和布尔状态，但不记录地址、正文、文件名或响应内容。监听在动态 document.open/write 后重新挂载；WKDownload 缺失传输或未生成目标文件时记录失败。该改动只扩大诊断，不改变 UA、认证、Cookie、播放请求或下载路由。

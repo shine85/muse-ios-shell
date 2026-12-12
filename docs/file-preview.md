@@ -1,5 +1,7 @@
 # App 内在线附件预览
 
+2026-12-12：最新验证候选 `a79a5a0` 已通过隔离 CI 的 36 项原生 XCTest、认证回归和设备包构建；未签名 IPA 与校验文件见 `build/preview-validation-a79a5a0/`。
+
 本次实现按网页实际渲染能力处理附件，不用文件后缀清单代表覆盖范围。`codex/preview-validation` 的候选 `03c9f8a` 已通过完整 macOS CI 与安装包核验，未发布；32 项 XCTest、三套 Node 与三套原生认证回归全部通过。Windows 本机无 Xcode，iOS 16.2 真机与真实 Muse 附件尚待验收，安装包、校验值和清单见 [预览验证与交付](preview-validation.md)。
 
 2026-12-11 用户已报告 PDF、TXT、XLSX 可预览，Muse 生成的 Word 示例仅显示标题，点击下载提示“下载文件失败”；报告没有源码 SHA，不代填全部真机验收。现有认证诊断没有附件结构和失败请求，普通 Word iframe 夹具未复现。新增 `FilePreviewDiagnostics` 仅补取证：保留 fetch/XHR 原调用和返回，不重放、不读响应正文；记录失败状态与下载点击后短时间内的响应 MIME、耗时，以及 WKDownload/本地桥阶段。导出时读取有界同源预览几何（含固定页、标题、段落、裁剪、zoom），跨源/opaque 明确标记不可读。记录不含正文、文件名、地址、请求头或凭据，原生再次白名单清理，内存仅保留 64 条；“下载文件失败”只导出是否可见。此诊断候选不宣称已修复 Word。
