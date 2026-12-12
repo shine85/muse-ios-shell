@@ -127,7 +127,7 @@ test('cancelled local reads never deliver late success or error', async page => 
 test('ordinary blob creates a real inline mount, keeps source identity and closes explicitly', async page => {
   await mount(page, '<p id=chat>unchanged chat</p>');
   await page.evaluate(() => {
-    const a=document.createElement('a');a.download='notes.txt';a.href=URL.createObjectURL(new Blob(['hello 文本'],{type:'text/plain'}));
+    const a=document.createElement('a');a.download='notes.txt';a.textContent='打开附件';a.href=URL.createObjectURL(new Blob(['hello 文本'],{type:'text/plain'}));
     document.body.appendChild(a);a.click();
   });
   await page.waitForFunction(() => window.received.some(x=>x.kind==='data'));
@@ -141,6 +141,79 @@ test('ordinary blob creates a real inline mount, keeps source identity and close
   await slot.getByRole('button',{name:'关闭预览'}).click();
   assert.equal(await slot.count(),0);
   assert.equal(await page.evaluate(id=>window.received.filter(x=>x.kind==='cancel'&&x.id===id).length,begin.id),1);
+});
+
+// Download helpers often click a hidden temporary anchor and immediately remove it.
+// Such an anchor cannot own a visible preview slot or cancel the transferred bytes.
+test('hidden temporary blob downloads deliver bytes through the supplemental reader', async page => {
+  await mount(page, '<p id=chat>original conversation</p>');
+  await page.evaluate(() => {
+    const anchor=document.createElement('a');anchor.download='generated.txt';anchor.style.display='none';
+    anchor.href=URL.createObjectURL(new Blob(['generated file bytes'],{type:'text/plain'}));
+    document.body.appendChild(anchor);anchor.click();anchor.remove();
+  });
+  await page.waitForFunction(()=>window.received.some(x=>['data','cancel','error'].includes(x.kind)));
+  const messages=await page.evaluate(()=>window.received);
+  const begin=messages.find(x=>x.kind==='begin');
+  assert.equal(begin.inline,false);
+  assert.equal(messages.filter(x=>x.kind==='data'&&x.id===begin.id).length,1);
+  assert.equal(Buffer.from(messages.find(x=>x.kind==='data').data,'base64').toString(),'generated file bytes');
+  assert.equal(messages.some(x=>x.kind==='cancel'||x.kind==='error'),false);
+  assert.equal(await page.locator('[data-shell-document-slot]').count(),0);
+  assert.equal(await page.locator('#chat').textContent(),'original conversation');
+  await page.evaluate(()=>window.dispatchEvent(new Event('pagehide')));
+  assert.equal(await page.evaluate(id=>window.received.filter(x=>x.kind==='cancel'&&x.id===id).length,begin.id),1);
+});
+
+// CSS-hidden helpers still have layout rectangles; none can own an inline reader.
+for (const [label, anchorStyle, parentStyle, linkText='download'] of [
+  ['hidden visibility','visibility:hidden',''],
+  ['zero opacity','opacity:0',''],
+  ['inherited hidden visibility','','visibility:hidden'],
+  ['hidden parent with a visible link','visibility:visible','visibility:hidden'],
+  ['transparent ancestor','','opacity:0'],
+  ['empty temporary link','','','']
+]) {
+  test(`${label} download helpers use the supplemental reader`, async page => {
+    await mount(page, '<p id=chat>original conversation</p>');
+    await page.evaluate(({anchorStyle,parentStyle,linkText}) => {
+      const parent=document.createElement('div');parent.style.cssText=parentStyle;
+      const anchor=document.createElement('a');anchor.download='generated.txt';anchor.textContent=linkText;anchor.style.cssText=anchorStyle;
+      anchor.href=URL.createObjectURL(new Blob(['CSS hidden file'],{type:'text/plain'}));
+      parent.appendChild(anchor);document.body.appendChild(parent);anchor.click();parent.remove();
+    },{anchorStyle,parentStyle,linkText});
+    await page.waitForFunction(()=>window.received.some(x=>['data','cancel','error'].includes(x.kind)));
+    const messages=await page.evaluate(()=>window.received);
+    assert.equal(messages.find(x=>x.kind==='begin').inline,false);
+    assert.equal(messages.filter(x=>x.kind==='data').length,1);
+    assert.equal(Buffer.from(messages.find(x=>x.kind==='data').data,'base64').toString(),'CSS hidden file');
+    assert.equal(messages.some(x=>x.kind==='cancel'||x.kind==='error'),false);
+    assert.equal(await page.locator('[data-shell-document-slot]').count(),0);
+  });
+}
+
+test('visible attachment outside the viewport retains its inline reader', async page => {
+  await mount(page, '<div style="height:1500px"></div><a id=file download=notes.txt>read</a>');
+  await page.evaluate(()=>{const a=document.getElementById('file');a.href=URL.createObjectURL(new Blob(['offscreen file'],{type:'text/plain'}));a.click();});
+  await page.waitForFunction(()=>window.received.some(x=>x.kind==='data'));
+  assert.equal(await page.evaluate(()=>window.received.find(x=>x.kind==='begin').inline),true);
+  assert.equal(await page.locator('#file + [data-shell-document-slot]').count(),1);
+  assert.equal(await page.evaluate(()=>window.received.some(x=>x.kind==='cancel'||x.kind==='error')),false);
+});
+
+test('visible attachment subtree overrides inherited hidden visibility', async page => {
+  await mount(page, '<div style="visibility:hidden"><div style="visibility:visible"><a id=file download=notes.txt>read</a></div></div>');
+  await page.evaluate(()=>{const a=document.getElementById('file');a.href=URL.createObjectURL(new Blob(['visible subtree'],{type:'text/plain'}));a.click();});
+  await page.waitForFunction(()=>window.received.some(x=>x.kind==='data'));
+  assert.equal(await page.evaluate(()=>window.received.find(x=>x.kind==='begin').inline),true);
+  assert.equal(await page.locator('#file + [data-shell-document-slot]').evaluate(el=>getComputedStyle(el).visibility),'visible');
+});
+
+test('hidden HTTP sources cannot claim a native download position', async page => {
+  await mount(page, '<div style="opacity:0"><a id=file download=notes.txt href="http://files.test/notes">download</a></div>');
+  await page.locator('#file').evaluate(el=>el.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true})));
+  assert.equal(await page.evaluate(()=>window.__museClaimFileDownload('hidden-http','http://files.test/notes','GET')),false);
+  assert.equal(await page.locator('[data-shell-document-slot]').count(),0);
 });
 
 // A second GET would lose original POST/cookies; claiming only supplies a mount.
@@ -169,7 +242,8 @@ test('HTTP source claims correlate URL and method and reject replacement and amb
   assert.equal(await page.evaluate(()=>window.__museClaimFileDownload('late','http://files.test/b','GET')),false);
 });
 
-test('inline geometry follows container scrolling and source hiding',async page=>{
+for (const hiddenStyle of ['display:none','visibility:hidden','opacity:0']) {
+test(`inline geometry follows container scrolling and ${hiddenStyle}`,async page=>{
   await mount(page,'<div id=container style="height:180px;overflow:auto;width:300px"><a id=file download=notes.txt>read</a></div>');
   await page.evaluate(()=>{const a=document.getElementById('file');a.href=URL.createObjectURL(new Blob(['hello'],{type:'text/plain'}));a.click();});
   await page.waitForFunction(()=>window.received.some(x=>x.kind==='data'));
@@ -180,10 +254,11 @@ test('inline geometry follows container scrolling and source hiding',async page=
   await page.waitForFunction(y=>window.received.filter(x=>x.kind==='layout').at(-1).rect.y<y,before.rect.y);
   const after=await page.evaluate(()=>window.received.filter(x=>x.kind==='layout').at(-1));
   assert.ok(after.rect.y<before.rect.y,JSON.stringify({before,after,scroll:await page.locator('#container').evaluate(el=>el.scrollTop)}));
-  await page.locator('#file').evaluate(el=>el.style.display='none');
+  await page.locator('#file').evaluate((el,style)=>el.style.cssText=style,hiddenStyle);
   await page.waitForFunction(id=>window.received.some(x=>x.kind==='cancel'&&x.id===id),id);
   assert.equal(await page.locator('[data-shell-document-slot]').count(),0);
 });
+}
 
 test('child frame geometry converts CSS scale and follows parent scrolling',async page=>{
   await mount(page,'<div style="height:700px"></div><iframe style="width:300px;height:500px;transform:scale(.75);transform-origin:top left" srcdoc="<a id=file download=notes.txt>打开</a>"></iframe><div style="height:900px"></div>');
@@ -201,7 +276,7 @@ test('child frame geometry converts CSS scale and follows parent scrolling',asyn
 });
 
 test('same-request sources are ambiguous and forms preserve POST identity',async page=>{
-  await mount(page,'<a id=a download href="http://files.test/same">A</a><a id=b download href="http://files.test/same">B</a><form id=form method=post action="http://files.test/submit"></form>');
+  await mount(page,'<a id=a download href="http://files.test/same">A</a><a id=b download href="http://files.test/same">B</a><form id=form method=post action="http://files.test/submit"><button>Open</button></form>');
   await page.evaluate(()=>{for(const id of ['a','b'])document.getElementById(id).dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true}));});
   assert.equal(await page.evaluate(()=>window.__museClaimFileDownload('ambiguous','http://files.test/same','GET')),false);
   await page.locator('#form').evaluate(el=>el.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})));

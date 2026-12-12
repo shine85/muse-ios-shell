@@ -34,6 +34,16 @@ enum FilePreviewBridge {
       }
       function bounds(element) { var r=element.getBoundingClientRect(); return {x:r.left,y:r.top,width:r.width,height:r.height}; }
       function sourceURL(element){return element.tagName==='A' ? element.href : element.tagName==='FORM' ? element.action : ''; }
+      function canMount(source){
+        if(!source || !source.isConnected || !source.getClientRects().length)return false;
+        var rect=bounds(source);if(rect.width<=0 || rect.height<=0)return false;
+        if(/hidden|collapse/.test(getComputedStyle(source).visibility) ||
+           (source.parentElement && /hidden|collapse/.test(getComputedStyle(source.parentElement).visibility)))return false;
+        for(var element=source;element;element=element.parentElement){
+          if(Number(getComputedStyle(element).opacity)===0)return false;
+        }
+        return true;
+      }
       function relay(data,source){
         var frames=document.querySelectorAll('iframe');
         for(var i=0;i<frames.length;i++){
@@ -58,7 +68,7 @@ enum FilePreviewBridge {
           childLayouts.delete(id);geometry({kind:'layout',id:id,removed:true,rect:{x:0,y:0,width:0,height:0},clip:{x:0,y:0,width:0,height:0}});
         });
         slots.forEach(function(entry,id){
-          if(!entry.source.isConnected || !entry.source.getClientRects().length || sourceURL(entry.source)!==entry.url || !entry.card.isConnected){ close(id,true); return; }
+          if(!canMount(entry.source) || sourceURL(entry.source)!==entry.url || !entry.card.isConnected){ close(id,true); return; }
           var rect=bounds(entry.surface),clip=intersect(rect,{x:0,y:0,width:innerWidth,height:innerHeight});
           for(var p=entry.surface.parentElement;p;p=p.parentElement){
             var style=getComputedStyle(p);if(/auto|scroll|hidden|clip/.test(style.overflow+style.overflowX+style.overflowY))clip=intersect(clip,bounds(p));
@@ -88,7 +98,7 @@ enum FilePreviewBridge {
       window.__museClaimFileDownload=function(id,url,method){
         method=String(method || 'GET').toUpperCase();
         var now=Date.now();
-        pendingDownloads=pendingDownloads.filter(function(item){return now-item.time<=30000 && item.source.isConnected && item.source.getClientRects().length && sourceURL(item.source)===item.url;});
+        pendingDownloads=pendingDownloads.filter(function(item){return now-item.time<=30000 && canMount(item.source) && sourceURL(item.source)===item.url;});
         var matches=pendingDownloads.filter(function(item){return item.url===url && item.method===method;});
         if(matches.length!==1)return false;
         var pending=matches[0];
@@ -102,8 +112,10 @@ enum FilePreviewBridge {
         active.set(url, { id:id, controller:controller, reader:null });
         sourceIDs.add(id);
         var pdf=isPDF(type,url) || isPDF(type,name);
-        if(!pdf && source)mountSlot(id,source,name);
-        post({kind:'begin', id:id, name:name, mimeType:type || '', pdf:pdf,inline:!pdf && !!source});
+        // Hidden download helpers have no stable reading position in the conversation.
+        var inline=!pdf && canMount(source);
+        if(inline)mountSlot(id,source,name);
+        post({kind:'begin', id:id, name:name, mimeType:type || '', pdf:pdf,inline:inline});
         fetch(url, {signal:controller.signal}).then(function (response) {
           if (!response.ok) throw new Error('resource unavailable');
           return response.blob();

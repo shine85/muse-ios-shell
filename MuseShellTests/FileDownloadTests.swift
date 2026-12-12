@@ -122,6 +122,52 @@ final class FileDownloadTests: XCTestCase {
         XCTAssertNil(model.shareURL)
     }
 
+    // A generated download has no persistent DOM anchor; removing its helper must not cancel it.
+    func testHiddenTemporaryBlobDownloadOpensSupplementalReader() async throws {
+        let (model, coordinator, webView, window) = makeWebView()
+        defer { window.isHidden = true; withExtendedLifetime(coordinator) {} }
+        let scripts = webView.configuration.userContentController
+        scripts.add(coordinator, name: "shellFilePreview")
+        scripts.addUserScript(WKUserScript(source: FilePreviewBridge.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+        defer { scripts.removeScriptMessageHandler(forName: "shellFilePreview") }
+        webView.loadHTMLString("<p id='conversation'>原对话</p>", baseURL: nil)
+        try await waitUntil { !webView.isLoading }
+        let helpers = [("display:none", "", "download"), ("visibility:hidden", "", "download"),
+                       ("opacity:0", "", "download"), ("", "visibility:hidden", "download"),
+                       ("visibility:visible", "visibility:hidden", "download"), ("", "opacity:0", "download"),
+                       ("", "", "")]
+        for (anchorStyle, parentStyle, linkText) in helpers {
+            _ = try await webView.evaluateJavaScript("""
+            (() => {
+              const parent = document.createElement('div');
+              parent.style.cssText = '\(parentStyle)';
+              const anchor = document.createElement('a');
+              anchor.download = 'generated.txt';
+              anchor.style.cssText = '\(anchorStyle)';
+              anchor.textContent = '\(linkText)';
+              anchor.href = URL.createObjectURL(new Blob(['生成的真实文件内容'], {type:'text/plain'}));
+              parent.appendChild(anchor);
+              document.body.appendChild(parent);
+              anchor.click();
+              parent.remove();
+              return true;
+            })();
+            """)
+            try await waitUntil { model.documentPreview.items.values.contains { $0.file != nil } }
+            let item = try XCTUnwrap(model.documentPreview.items.values.first)
+            defer { model.documentPreview.dismiss(item.id) }
+            XCTAssertFalse(item.inline)
+            XCTAssertEqual(model.documentPreview.presentationID, item.id)
+            guard case .loaded(.text(let text)) = item.state else { return XCTFail("临时下载链接应完整读取文本") }
+            XCTAssertEqual(text, "生成的真实文件内容")
+            let slots = try await webView.evaluateJavaScript("document.querySelectorAll('[data-shell-document-slot]').length") as? Int
+            XCTAssertEqual(slots, 0)
+            XCTAssertNil(model.fileError)
+            _ = try await webView.evaluateJavaScript("window.dispatchEvent(new Event('pagehide')); true;")
+            try await waitUntil { model.documentPreview.items[item.id] == nil }
+        }
+    }
+
     // PDF sniffing changes the reader identity; parent-frame removal must end that identity too.
     func testRemovingChildFrameInvalidatesPromotedPDF() async throws {
         let (model, coordinator, webView, window) = makeWebView()

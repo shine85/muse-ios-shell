@@ -1,5 +1,7 @@
 # 预览候选的验证与交付
 
+2026-12-12 下载修复增量（待本轮 CI）：真实 WebKit 复现隐藏临时 `<a download>` 被当成原位来源、移除后取消 blob 读取。现在来源判断由 `canMount` 统一用于读取、HTTP 来源认领和已有阅读区布局：隐藏、透明或零尺寸来源使用已有补充阅读页，正常离屏附件与重新设为可见的子容器仍原位展示；离开来源页面仍清理对应预览。新增 WKWebView 集成用例覆盖七种临时链接的实际文本读取与 pagehide 清理。该修复不等于已证明用户每次下载失败都由此引起；即时释放 blob URL、真实 Muse 下载、视频黑屏和 token 401 仍需分别验收。候选继续包含下述 Word 布局修复。
+
 2026-12-12 最新可安装候选：提交 `3978489e3fc37a50bef92d2df5184a886ceb06b6` 的隔离 CI run `48950450863` 成功（36 项 XCTest、认证 Node/原生回归及 iOS 16.0 arm64 设备构建）。候选包含 Word 布局修复、媒体/下载故障诊断，以及仅从 HTTP 失败响应导出已观测白名单错误码的修正。IPA：[MuseShell-preview-validation-unsigned.ipa](../build/preview-validation-3978489/MuseShell-preview-validation-3978489e3fc37a50bef92d2df5184a886ceb06b6-1/MuseShell-preview-validation-unsigned.ipa)，585011 字节，SHA256 `e5f43affbdb2c6eb4b18e124a523c31938f6332f3c93e35e9548df7c48d3b330`；Mach-O 为 arm64、最低 iOS 16.0、无代码签名和 provisioning profile。须用用户现有签名方式签名后安装。此候选尚无 iOS 16.2 真机验收；下载和视频仅补齐可关联诊断，不能据 CI 声称真实 Muse 资源已修复。认证日志里的 token HTTP 401 仍是服务端真实拒绝，白名单分类不会把失败转成成功，也不改 UA、请求或重试行为。下载完整 XCTest 和设备构建日志见同目录 `preview-validation-results-.../`；工作流上传记录确认 run 成功。
 
 2026-12-12 15:00 认证故障复核：`诊断/museshell-debug-1797054988.txt` 的页面错误报告显示 `/api/auth/check` 返回 200，而 `/api/hatch/token` 多次返回 401；同一报告的原生桥接事件也记录该 token 请求从收到响应头到结束均为 401，页面收到相同状态。现有证据证明客户端桥接没有把成功响应改成失败，但请求是否缺少服务端所需上下文、服务端 VM/session 绑定状态，以及网络出口因素均未证明。该报告没有导出响应错误码；`hatch_vm_auth_no_match` 是其他抓包中见过的服务端码，不能移植认定为这次错误原因。截图里的换节点建议只是个案，不据此改节点、UA、认证请求或添加重试。
@@ -61,7 +63,7 @@
 `.github/workflows/preview-validation.yml` 由 `codex/preview-validation` 分支 push 或手动触发，权限为 `contents: read`，不创建 Release/tag、不修改远端文件。固定 Xcode 16.4 与 iPhone 16 / iOS 18.5 模拟器；工具链或设备缺失会明确失败，不能把现代模拟器结果当 iOS 16.2 验收。
 
 1. 执行现有三套认证 Node 回归。
-2. 执行三套共享 HTTP 夹具的原生认证回归，再由 XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 36 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
+2. 执行三套共享 HTTP 夹具的原生认证回归，再由 XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 37 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
 3. 不设置该条件，构建最低 iOS 16.0 的 Release arm64 设备包。
 4. 上传未签名 IPA、SHA256SUMS、构建 SHA/运行编号与测试证据，保留 14 天；任一步失败不会交付 IPA。
 
