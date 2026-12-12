@@ -54,6 +54,8 @@ struct AuthDiagnosticsTests {
                 case "large": return (200, ["Content-Type": "application/json"], Data(("{\"padding\":\"" + String(repeating: "x", count: 40_000) + "\"}").utf8))
                 default: throw DiagnosticFailure(message: "Unexpected start fixture scenario")
                 }
+            case "/api/hatch/token":
+                return (401, ["Content-Type": "application/json"], Data("{\"code\":\"hatch_vm_auth_no_match\",\"private\":\"\(secret)\"}".utf8))
             case "/api/auth/native/send-otp", "/api/auth/native/restart-extra":
                 return (200, ["Content-Type": "application/json"], Data("{}".utf8))
             default:
@@ -118,6 +120,11 @@ struct AuthDiagnosticsTests {
             }
             if scenario == "typed" { try require(event["flow"] as? String == "other", "Unknown flow values must be redacted") }
         }
+        let tokenBefore = browser.events.count
+        let token = try await browser.run("return (await fetch('/api/hatch/token', {method:'POST', body:'{}'})).status;") as? Int
+        try require(token == 401, "Token fixture must preserve unauthorized status")
+        let tokenEvent = try await browser.waitForEvent(stage: "hatch-token", after: tokenBefore)
+        try require(tokenEvent["status"] as? Int == 401 && tokenEvent["errorCode"] as? String == "hatch_vm_auth_no_match", "Token diagnostics must expose only the whitelisted error code")
         let beforeUnwatched = browser.events.count
         _ = try await browser.run("""
             await fetch('/api/auth/native/restart-extra', {method:'POST', body:'{}'});
@@ -181,6 +188,20 @@ struct AuthDiagnosticsTests {
         try require(event["status"] as? Int == 403 && event["format"] as? String == "object" &&
                     event["csrf"] as? String == "string" && event["flow"] as? String == "other",
                     "Native metadata must classify HTTP status and JSON fields without secret values")
+        let tokenURL = URL(string: "https://muse.ai/api/hatch/token")!
+        let tokenResponse = HTTPURLResponse(url: tokenURL, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+        let tokenData = Data("{\"code\":\"hatch_vm_auth_no_match\",\"private\":\"\(secret)\"}".utf8)
+        let tokenEvent = AuthDiagnostics.responseEvent(stage: "hatch-token", response: tokenResponse, data: tokenData)
+        try require(tokenEvent["errorCode"] as? String == "hatch_vm_auth_no_match" && !String(describing: tokenEvent).contains(secret),
+                    "Native token diagnostics must retain only a whitelisted error code")
+        let unknownCodeData = Data("{\"code\":\"forbidden\",\"private\":\"\(secret)\"}".utf8)
+        let unknownCodeEvent = AuthDiagnostics.responseEvent(stage: "hatch-token", response: tokenResponse, data: unknownCodeData)
+        try require(unknownCodeEvent["errorCode"] == nil && !String(describing: unknownCodeEvent).contains(secret),
+                    "Unverified native error codes must be omitted")
+        let successURL = URL(string: "https://muse.ai/api/hatch/token")!
+        let successResponse = HTTPURLResponse(url: successURL, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+        let successEvent = AuthDiagnostics.responseEvent(stage: "hatch-token", response: successResponse, data: tokenData)
+        try require(successEvent["errorCode"] == nil, "Error codes must only be recorded for failed HTTP responses")
         let route = AuthDiagnostics.safeRoute(url)
         try require(route == "native-restart", "Known route must be a fixed label without credentials, query, or fragment")
         let log = AuthDiagnostics()

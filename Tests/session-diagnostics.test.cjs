@@ -14,10 +14,11 @@ async function main() {
   const secret = 'PRIVATE_CANARY_SESSION_DIAGNOSTIC';
   const received = [];
   const server = http.createServer(async (req, res) => {
-    for await (const _ of req) {};
+    const chunks = []; for await (const chunk of req) chunks.push(chunk);
     received.push(req.url);
-    res.writeHead(req.url.startsWith('/api/hatch/token') ? 403 : 201, {'Content-Type':'application/json'});
-    res.end(JSON.stringify({csrf_token:secret,private:secret}));
+    res.writeHead(req.url.startsWith('/api/hatch/token') ? 401 : 201, {'Content-Type':'application/json'});
+    const tokenError = Buffer.concat(chunks).toString() === 'unknown-code' ? 'forbidden' : 'hatch_vm_auth_no_match';
+    res.end(JSON.stringify(req.url.startsWith('/api/hatch/token') ? {code:tokenError,private:secret} : {csrf_token:secret,private:secret}));
   });
   server.on('upgrade', (req, socket) => {
     const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
@@ -51,10 +52,14 @@ async function main() {
     assert.ok(received.includes('/api/auth/native/restart'),'Real request must precede the diagnostic assertion');
     assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='restart' && e.status===201),'Production installation order must observe a bridged restart response');
     const denied=await context.fetch(origin+'/api/hatch/token',{method:'POST',body:secret});
-    assert.equal(denied.status,403);assert.equal((await denied.json()).private,secret);
+    assert.equal(denied.status,401);assert.equal((await denied.json()).private,secret);
     await settle();
     assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.result==='started'),'Token request start must be visible');
-    assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.status===403 && Number.isInteger(e.elapsedMs)),'Token HTTP failure and duration must be visible');
+    assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.status===401 && e.errorCode==='hatch_vm_auth_no_match' && Number.isInteger(e.elapsedMs)),'Token HTTP failure, safe error code and duration must be visible');
+    await context.fetch(origin+'/api/hatch/token',{method:'POST',body:'unknown-code'});
+    await settle();
+    const unverified=events.find(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.status===401 && e.errorCode==='forbidden');
+    assert.equal(unverified,undefined,'Unverified server error codes must not be exported');
     context.console.error('[GatewayWS]','Failed to get auth token',{status:403,message:secret,type:'forbidden'});
     assert.ok(events.some(e=>e.event==='gateway' && e.status===403),'Split Gateway logger arguments must be classified');
     await new Promise((resolve,reject)=>{

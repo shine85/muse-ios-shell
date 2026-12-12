@@ -17,6 +17,7 @@ final class AuthDiagnostics {
         "mime": ["json", "html", "text", "other", "missing"],
         "format": ["object", "array", "null", "string", "number", "boolean", "invalid-json", "html", "empty", "too-large", "unavailable"],
         "csrf": types,
+        "errorCode": ["hatch_vm_auth_no_match"],
         "flow": ["new", "started", "existing", "other", "absent"],
         "result": ["response", "headers", "network-error", "submitted", "failed", "started", "finished", "rejected", "connecting", "opened", "closed"],
         "reason": ["context", "navigation-pending", "invalid-request", "queue-limit", "duplicate-id", "route", "method", "options", "headers", "body", "redirect", "response-limit", "document-changed", "cancelled", "timeout", "network"],
@@ -114,6 +115,9 @@ final class AuthDiagnostics {
         event["format"] = valueType(value) == "empty-string" ? "string" : valueType(value)
         if let object = value as? [String: Any] {
             event["csrf"] = valueType(object["csrf_token"])
+            if response.statusCode >= 400,
+               let code = object["code"] as? String,
+               labels["errorCode"]!.contains(code) { event["errorCode"] = code }
             if let flow = object["flow_state"] as? String {
                 event["flow"] = ["new", "started", "existing"].contains(flow) ? flow : "other"
             } else { event["flow"] = object["flow_state"] == nil ? "absent" : "other" }
@@ -181,6 +185,9 @@ final class AuthDiagnostics {
       if (value === 'text/html' || value === 'application/xhtml+xml') return 'html';
       return value === 'text/plain' ? 'text' : 'other';
     };
+    const safeErrorCode = function(value) {
+      return value === 'hatch_vm_auth_no_match' ? value : null;
+    };
     const inspect = async function(response, event) {
       event.status = response.status;
       event.redirected = response.redirected;
@@ -188,7 +195,8 @@ final class AuthDiagnostics {
       event.mime = mime(response.headers.get('Content-Type'));
       event.result = 'response';
       send(Object.assign({}, event));
-      if (event.stage !== 'restart' && event.stage !== 'start') return;
+      const inspectBody = event.stage === 'restart' || event.stage === 'start' || response.status >= 400;
+      if (!inspectBody) return;
       let reader;
       try {
         reader = response.clone().body.getReader();
@@ -212,6 +220,7 @@ final class AuthDiagnostics {
               event.format = type(data) === 'empty-string' ? 'string' : type(data);
               if (data && typeof data === 'object' && !Array.isArray(data)) {
                 event.csrf = type(data.csrf_token);
+                if (response.status >= 400) { const code = safeErrorCode(data.code); if (code) event.errorCode = code; }
                 event.flow = data.flow_state === undefined ? 'absent' : ['new','started','existing'].includes(data.flow_state) ? data.flow_state : 'other';
               }
             } catch (_) { event.format = event.mime === 'html' ? 'html' : 'invalid-json'; }

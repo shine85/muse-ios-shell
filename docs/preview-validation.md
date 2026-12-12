@@ -1,5 +1,12 @@
 # 预览候选的验证与交付
 
+2026-12-12 15:00 认证故障复核：`诊断/museshell-debug-1797054988.txt` 的页面错误报告显示 `/api/auth/check` 返回 200，而 `/api/hatch/token` 多次返回 401；同一报告的原生桥接事件也记录该 token 请求从收到响应头到结束均为 401，页面收到相同状态。现有证据证明客户端桥接没有把成功响应改成失败，但请求是否缺少服务端所需上下文、服务端 VM/session 绑定状态，以及网络出口因素均未证明。该报告没有导出响应错误码；`hatch_vm_auth_no_match` 是其他抓包中见过的服务端码，不能移植认定为这次错误原因。截图里的换节点建议只是个案，不据此改节点、UA、认证请求或添加重试。
+
+
+2026-12-12 媒体 / 下载报告审查：`诊断/museshell-debug-1797054133.txt` 的视频两次到达 `loadeddata`、`canplay` 与 `playing` 后暂停，没有 `waiting`、`stalled` 或 `error`；报告里 8 个无 URL 的 fetch TypeError 与 4 个 JSON 403 不能关联到媒体或文件。`诊断/museshell-debug-1797054988.txt` 的附件事件仅有 8 个 token fetch 401，未包含 click、WKDownload 或 media 事件。HAR 未在当前诊断目录，已有内容也无视频/附件资源请求。因此目前没有证据可以判定下载或视频在哪一层失败。现有下载按 WebKit 原始 `WKDownload` 接管，记录响应状态和 `finished`/`failed` 终态（`MuseShell/FileDownloads.swift`）；不要因页面提示直接改为 JS 二次 fetch 或播放器路由。
+
+下一次现场收集：安装含 Word 布局修复候选后，Word 下载失败时立即导出报告，检查 `filePreviewDiagnostics.events` 中 click、`wk-download` response/status 与终态；视频黑屏时导出 `frames[].nodes[].mediaErrorCode/readyState/networkState/paused` 及 `source: media` 状态，并将同一报告里的 fetch/XHR 网络事件按时间与计数对照。若这些失败状态仍未出现，记录报告 `diagnosticsVersion`、候选 SHA 与复现步骤；不要从无资源事件的 HAR 外推。
+
 2026-12-12 交付：提交 `a79a5a0022cb90f63458fab75f9c3cd6ae8fb284` 的隔离 CI run `48933678090` 已全绿。36 项 XCTest、三套 Node/三套原生认证、iOS 16.0 arm64 未签名设备构建、打包和证据上传全部成功；上一轮唯一的 `evaluateJavaScript` 测试夹具类型错误已修正。新 IPA 位于 `build/preview-validation-a79a5a0/MuseShell-preview-validation-a79a5a0-unsigned.ipa`，584562 字节，SHA256 `dc665d06e017f928fdcffd066b46bef9ba075ed8ee77e58ab072adf3c980bd4a`。
 
 2026-12-12 进展：用户确认安装的是 `04e2ee6` 附件诊断 IPA，PDF 正常；两份新报告显示 Word 的 27 段已渲染，但 816×1056 的纸张在 430 像素 frame 内左移至 x=-193，frame 高度仅 71/147。离线 WebKit 复现了同源 iframe 通过 `document.open/write` 替换文档后，旧安装标记保留而监听失效的问题。当前修改按实际文档根重建布局观察，Word frame 按适配后的内容高度更新，并限制外框不超过预览根；网页自有缩放与沙盒内部布局继续保留。布局 11/11、附件桥 13/13、诊断 10/10 和三套认证 Node 回归通过；隔离 CI 首轮已执行 36 项原生测试，其中 35 项通过，唯一失败是测试表达式把 `appendChild` 返回的 DOM 节点交给 `evaluateJavaScript`，不是应用断言失败，已改为显式返回布尔值。
