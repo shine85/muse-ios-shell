@@ -66,16 +66,22 @@ final class PreviewLayoutTests: XCTestCase {
         }
         defer { server.stop() }
         let model = WebViewModel()
-        let host = UIHostingController(rootView: WebView(url: server.url, model: model))
-        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 430, height: 873))
+        let host = UIHostingController(rootView: WebView(url: server.url, model: model).frame(width: 430, height: 873))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 430, height: 873)
         window.rootViewController = host
         window.makeKeyAndVisible()
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
         defer { window.isHidden = true }
         let deadline = Date().addingTimeInterval(30)
         while model.webView == nil && Date() < deadline {
             try await Task.sleep(nanoseconds: 50_000_000)
         }
         let webView = try XCTUnwrap(model.webView)
+        XCTAssertEqual(webView.bounds.width, 430, accuracy: 1, "The production WebView needs a laid-out test host")
+        XCTAssertEqual(webView.bounds.height, 873, accuracy: 1)
         try await waitUntil(webView, expression: "document.readyState==='complete' && !!document.querySelector('#word')")
         let word = "<style>html,body{margin:0}.docx-wrapper{padding:30px;display:flex;flex-direction:column;align-items:center}.docx{box-sizing:border-box;flex:none;width:816px;height:1056px;padding:96px;overflow:hidden}</style><div class=docx-wrapper><section class=docx><p>First paragraph</p><p id=last style='margin-top:700px'>Last paragraph</p></section></div>"
         _ = try await webView.callAsyncJavaScript("const d=document.querySelector('#word').contentDocument;d.open();d.write(html);d.close();", arguments: ["html": word], in: nil, contentWorld: .page)
