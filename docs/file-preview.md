@@ -52,7 +52,7 @@ xcodebuild -project MuseShell.xcodeproj -scheme MuseShell \
   CODE_SIGNING_ALLOWED=NO test
 ```
 
-当前原生 XCTest 共 34 项，已在 Xcode 16.4 / iOS 18.5 的 CI 实际全部通过，失败 0、跳过 0。模拟器名称应使用本机实际已安装的设备；`MuseShellTests` 包含真实三页 PDF 解析、混合/旋转页面几何、末页可达、缩放恢复、身份失效、popup 上层呈现和失败导航后关闭释放、原 POST/307/Cookie 下载、普通同名附件隔离、普通附件嗅探为 PDF 后父 frame 移除，以及诊断脱敏和真实网页导出测试。完整日志和验收状态见 `preview-validation.md`。
+当前原生 XCTest 共 36 项；上一轮隔离 CI 在 36 项中执行到 35 项通过，唯一失败来自 `PreviewLayoutTests` 测试表达式把 DOM 节点作为 `evaluateJavaScript` 结果返回，已改为返回布尔值，待新 CI 复验。模拟器名称应使用本机实际已安装的设备；`MuseShellTests` 包含真实三页 PDF 解析、混合/旋转页面几何、末页可达、缩放恢复、身份失效、popup 上层呈现和失败导航后关闭释放、原 POST/307/Cookie 下载、普通同名附件隔离、普通附件嗅探为 PDF 后父 frame 移除，以及诊断脱敏和真实网页导出测试。完整日志和验收状态见 `preview-validation.md`。
 
 剩余验收为 iOS 16.2 App 中的真实 Muse 附件：多页 PDF 末页、窄屏/横竖屏适宽与双指缩放、关闭回聊天；实际文本/Office/表格/媒体 viewer 与跨源 iframe；获取失败、取消、迟到结果和并发。浏览器与原生 fixture 结果不代表这些线上内容已全部验收。
 

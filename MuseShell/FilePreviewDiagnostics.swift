@@ -103,6 +103,7 @@ final class FilePreviewDiagnostics {
       function send(event){try{window.webkit.messageHandlers.shellFileDiagnostic.postMessage(event);}catch(_){}}
       var failureText='下载文件失败';
       var toastObserver=new MutationObserver(function(records){if(performance.now()-lastDownload>15000)return;for(var i=0;i<records.length;i++){var record=records[i],nodes=record.addedNodes;if(record.type==='characterData')nodes=[record.target.parentElement];for(var j=0;j<nodes.length;j++){var node=nodes[j];if(!node || node.nodeType!==1)continue;var text=node.textContent || '';if(text===failureText || (node.querySelector && Array.prototype.some.call(node.querySelectorAll('*'),function(child){return child.textContent===failureText;}))){send({source:'click',result:'failed',state:'download-failure'});return;}}}});
+      var mediaStates={loadstart:'state',loadedmetadata:'state',loadeddata:'state',canplay:'state',play:'state',playing:'playing',waiting:'waiting',stalled:'waiting',suspend:'state',abort:'state',error:'failed',emptied:'state',pause:'state',ended:'state'};
       var eventListenersInstalled=false,observerConnected=false;
       function installListeners(){
         if(!eventListenersInstalled){
@@ -164,7 +165,6 @@ final class FilePreviewDiagnostics {
         xhr.addEventListener('loadend',done);
         try{return xhrSend.apply(this,arguments);}catch(error){xhr.removeEventListener('loadend',done);throw error;}
       };
-      var mediaStates={loadstart:'state',loadedmetadata:'state',loadeddata:'state',canplay:'state',play:'state',playing:'playing',waiting:'waiting',stalled:'waiting',suspend:'state',abort:'state',error:'failed',emptied:'state',pause:'state',ended:'state'};
       function onMedia(event){
         var element=event.target;if(!element || (element.tagName!=='VIDEO' && element.tagName!=='AUDIO'))return;
         var error=element.error;
@@ -175,12 +175,8 @@ final class FilePreviewDiagnostics {
       var originalOpen=Document.prototype.open,originalClose=Document.prototype.close;
       Document.prototype.open=function(){var result=originalOpen.apply(this,arguments);rearm();return result;};
       Document.prototype.close=function(){var result=originalClose.apply(this,arguments);rearm();return result;};
-      installListeners();
       window.addEventListener('DOMContentLoaded',rearm,true);
       setTimeout(installListeners,0);
-      // Some WebKit versions clear window/document listeners during document.open.
-      // A single low-frequency health check reattaches them after replacement.
-      setInterval(installListeners,100);
     })();
     """#
 

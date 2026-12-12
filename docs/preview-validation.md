@@ -1,6 +1,6 @@
 # 预览候选的验证与交付
 
-2026-12-12 进展：用户确认安装的是 `04e2ee6` 附件诊断 IPA，PDF 正常；两份新报告显示 Word 的 27 段已渲染，但 816×1056 的纸张在 430 像素 frame 内左移至 x=-193，frame 高度仅 71/147。离线 WebKit 复现了同源 iframe 通过 `document.open/write` 替换文档后，旧安装标记保留而监听失效的问题。当前修改按实际文档根重建布局观察，Word frame 按适配后的内容高度更新，并限制外框不超过预览根；网页自有缩放与沙盒内部布局继续保留。布局 11/11、附件桥 13/13、诊断 10/10 和三套认证 Node 回归通过；新增一项真实 WK 原生回归待隔离 CI。Chromium 使用工作区已存在的 1255 运行时执行，WebKit/Swift/XCTest 与真机仍待隔离 CI，尚无本轮新 IPA 或真机修复结论。
+2026-12-12 进展：用户确认安装的是 `04e2ee6` 附件诊断 IPA，PDF 正常；两份新报告显示 Word 的 27 段已渲染，但 816×1056 的纸张在 430 像素 frame 内左移至 x=-193，frame 高度仅 71/147。离线 WebKit 复现了同源 iframe 通过 `document.open/write` 替换文档后，旧安装标记保留而监听失效的问题。当前修改按实际文档根重建布局观察，Word frame 按适配后的内容高度更新，并限制外框不超过预览根；网页自有缩放与沙盒内部布局继续保留。布局 11/11、附件桥 13/13、诊断 10/10 和三套认证 Node 回归通过；隔离 CI 首轮已执行 36 项原生测试，其中 35 项通过，唯一失败是测试表达式把 `appendChild` 返回的 DOM 节点交给 `evaluateJavaScript`，不是应用断言失败，已改为显式返回布尔值。
 
 本轮新增媒体/下载取证：诊断记录 video/audio 的固定播放阶段、readyState/networkState、媒体错误码，以及短暂“下载文件失败”提示；页面结构快照记录媒体节点的尺寸和布尔状态，但不记录地址、正文、文件名或响应内容。监听在动态 document.open/write 后重新挂载；WKDownload 缺失传输或未生成目标文件时记录失败。该改动只扩大诊断，不改变 UA、认证、Cookie、播放请求或下载路由。
 
@@ -50,7 +50,7 @@
 `.github/workflows/preview-validation.yml` 由 `codex/preview-validation` 分支 push 或手动触发，权限为 `contents: read`，不创建 Release/tag、不修改远端文件。固定 Xcode 16.4 与 iPhone 16 / iOS 18.5 模拟器；工具链或设备缺失会明确失败，不能把现代模拟器结果当 iOS 16.2 验收。
 
 1. 执行现有三套认证 Node 回归。
-2. 执行三套共享 HTTP 夹具的原生认证回归，再由 XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 34 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
+2. 执行三套共享 HTTP 夹具的原生认证回归，再由 XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 36 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
 3. 不设置该条件，构建最低 iOS 16.0 的 Release arm64 设备包。
 4. 上传未签名 IPA、SHA256SUMS、构建 SHA/运行编号与测试证据，保留 14 天；任一步失败不会交付 IPA。
 
