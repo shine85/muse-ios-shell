@@ -91,6 +91,8 @@ final class PreviewLayoutTests: XCTestCase {
             if try await webView.evaluateJavaScript(expression) as? Bool == true { return }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        throw NSError(domain: "PreviewLayoutTest", code: 1, userInfo: [NSLocalizedDescriptionKey: expression])
+        let snapshot = try await webView.evaluateJavaScript("JSON.stringify((() => {const f=document.querySelector('#word'),d=f&&f.contentDocument,p=d&&d.querySelector('#last'),r=document.querySelector('.docx-container');return {viewport:[innerWidth,innerHeight],root:r&&[r.clientWidth,r.clientHeight,r.className],frame:f&&[f.clientWidth,f.clientHeight,f.style.cssText],child:d&&[f.contentWindow.innerWidth,f.contentWindow.innerHeight,!!f.contentWindow.__musePreviewLayoutInstalled],paper:d&&d.querySelector('section')&&d.querySelector('section').getBoundingClientRect().toJSON(),last:p&&p.getBoundingClientRect().toJSON(),layout:!!window.__musePreviewLayoutInstalled,css:!!document.querySelector('#shellDockCss'),errors:window.__shellErrors};})())")
+        let message = expression + "; bounds=" + NSStringFromCGRect(webView.bounds) + "; snapshot=" + String(describing: snapshot)
+        throw NSError(domain: "PreviewLayoutTest", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
 }
