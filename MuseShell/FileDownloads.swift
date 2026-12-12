@@ -41,7 +41,11 @@ final class FileDownloads: NSObject, WKDownloadDelegate {
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
                   suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
         let key = ObjectIdentifier(download)
-        guard var transfer = transfers[key] else { completionHandler(nil); return }
+        guard var transfer = transfers[key] else {
+            model.fileDiagnostics.record(["source": "wk-download", "result": "failed", "error": "other"])
+            completionHandler(nil)
+            return
+        }
         let isPDF = Self.isPDF(mimeType: response.mimeType, filename: suggestedFilename)
         transfer.mimeType = response.mimeType ?? ""
         var event: [String: Any] = ["source": "wk-download", "result": "response", "mime": FilePreviewDiagnostics.mime(response.mimeType)]
@@ -92,8 +96,15 @@ final class FileDownloads: NSObject, WKDownloadDelegate {
     }
 
     func downloadDidFinish(_ download: WKDownload) {
-        guard let transfer = transfers.removeValue(forKey: ObjectIdentifier(download)),
-              let destination = transfer.destination else { return }
+        guard let transfer = transfers.removeValue(forKey: ObjectIdentifier(download)) else {
+            model.fileDiagnostics.record(["source": "wk-download", "result": "failed", "error": "other"])
+            return
+        }
+        guard let destination = transfer.destination else {
+            model.fileDiagnostics.record(["source": "wk-download", "result": "failed", "error": "other"])
+            reportFailure(transfer, message: "附件下载未生成本地文件。")
+            return
+        }
         model.fileDiagnostics.record(["source": "wk-download", "result": "finished"])
         if let id = transfer.previewID {
             guard model.pdfPreview.item?.id == id else { removePartialFile(destination); return }

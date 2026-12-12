@@ -3,19 +3,38 @@ import Foundation
 /// Only lays out renderable preview DOM; it does not decode file formats.
 enum PreviewLayout {
     static let script = #"""
-    (function () {
-      if (window.__musePreviewLayoutInstalled) return;
-      window.__musePreviewLayoutInstalled = { refresh:schedule };
+    (function installPreview(window, embedded, onLayout) {
+      var document = window.document;
+      var previous = window.__musePreviewLayoutInstalled;
+      if (previous && previous.root === document.documentElement) { previous.refresh(embedded,onLayout); return; }
+      if (previous) previous.dispose();
       var rootSelector = '[data-file-preview],[data-preview],[data-testid*="preview"],[data-testid*="artifact"],[class*="preview"],[class*="viewer"],[class*="artifact"],.docx-wrapper';
       var pageSelector = '[data-fixed-page],.docx-wrapper>section.docx,.docx-wrapper>.docx,[data-page-number][data-page-width]';
       var pending = false;
-      var embeddedContext = false;
+      var embeddedContext = !!embedded;
+      var embeddedPreviewSelector = '[data-file-preview],[data-preview],[data-testid*="preview"],[data-testid*="artifact"],.docx-wrapper,[class*="docx-container"]';
+      var timer;
+      var lastSize;
       var owned = new WeakMap();
       var ratios = new WeakMap();
       var observed = new Set();
       var requiredObservers;
-      var mutation = new MutationObserver(schedule);
-      var resize = typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
+      var mutation = new window.MutationObserver(schedule);
+      var resize = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(schedule) : null;
+      window.__musePreviewLayoutInstalled = {
+        root:document.documentElement,
+        refresh:function (context, callback) { embeddedContext = embeddedContext || !!context; onLayout = callback || onLayout; run(); },
+        dispose:function () {
+          window.clearTimeout(timer);
+          mutation.disconnect();
+          if (resize) resize.disconnect();
+          onLayout = null;
+          document.removeEventListener('load',schedule,true);
+          window.removeEventListener('resize',schedule);
+          window.removeEventListener('orientationchange',schedule);
+          if (window.visualViewport) window.visualViewport.removeEventListener('resize',schedule);
+        }
+      };
       var css = '.muse-shell-preview,.muse-shell-document{box-sizing:border-box!important;min-width:0!important;max-width:100%!important;overflow-x:auto;overflow-wrap:anywhere;}' +
         '.muse-shell-preview pre,.muse-shell-document pre{box-sizing:border-box;max-width:100%;white-space:pre-wrap!important;overflow-wrap:anywhere;word-break:break-word;overflow-x:auto;}' +
         '.muse-shell-preview code,.muse-shell-document code{overflow-wrap:anywhere;word-break:break-word;}' +
@@ -27,7 +46,7 @@ enum PreviewLayout {
       function schedule() {
         if (pending) return;
         pending = true;
-        setTimeout(run, 0);
+        timer = window.setTimeout(run, 0);
       }
       function watch(element) {
         if (!resize || !element) return;
@@ -98,7 +117,15 @@ enum PreviewLayout {
         });
         watch(parent);
       }
-      function fitFrame(frame) {
+      function fitFrame(frame, root) {
+        // Only a readable preview document can opt into content-sized Word layout.
+        var doc = null;
+        if (frame.tagName === 'IFRAME') {
+          try { doc = frame.contentWindow.document; }
+          catch (error) { if (error.name !== 'SecurityError') throw error; }
+        }
+        var word = doc && doc.querySelector('.docx-wrapper>section.docx,.docx-wrapper>.docx');
+        var previewDocument = doc && doc.querySelector(embeddedPreviewSelector);
         var declaredWidth = parseFloat(frame.getAttribute('width'));
         var declaredHeight = parseFloat(frame.getAttribute('height'));
         var ratio = declaredWidth > 0 && declaredHeight > 0 ? declaredWidth / declaredHeight : ratios.get(frame);
@@ -111,19 +138,42 @@ enum PreviewLayout {
         }
         if (ratio) {
           var width = contentWidth(frame.parentElement);
+          width = Math.min(width, contentWidth(root));
           if (declaredWidth > 0) width = Math.min(width, declaredWidth);
           if (width > 0) {
             frame.style.setProperty('box-sizing','border-box');
             frame.style.setProperty('max-width','100%');
             frame.style.setProperty('width',width+'px');
-            frame.style.setProperty('height',(width/ratio)+'px');
+            if (!word) frame.style.setProperty('height',(width/ratio)+'px');
           }
         }
         watch(frame.parentElement);
         if (frame.tagName !== 'IFRAME') return;
-        // contentDocument is null for opaque/cross-origin frames; their renderer owns its interior.
-        // Notify injected same-origin documents without reading an opaque frame's DOM.
-        if (frame.contentWindow) frame.contentWindow.postMessage('muse-shell-preview-context','*');
+        // document.open/write replaces DOM and listeners while retaining Window globals.
+        // Reinstall against the current root instead of trusting the old installed marker.
+        if (!doc || !doc.body || !previewDocument) return;
+        installPreview(frame.contentWindow, true, schedule);
+        if (!word) return;
+        var height = wordHeight(doc);
+        var frameStyle = frame.ownerDocument.defaultView.getComputedStyle(frame);
+        var border = (parseFloat(frameStyle.borderTopWidth) || 0) + (parseFloat(frameStyle.borderBottomWidth) || 0);
+        if (height > 0) frame.style.setProperty('height',(Math.ceil(height)+border)+'px');
+      }
+      function wordHeight(doc) {
+        var height = 0;
+        Array.prototype.forEach.call(doc.querySelectorAll('.docx-wrapper'),function (wrapper) {
+          var wrapperRect = wrapper.getBoundingClientRect();
+          var style = doc.defaultView.getComputedStyle(wrapper);
+          var bottom = 0;
+          // Measure paper flow, not a wrapper min-height tied to the frame viewport.
+          Array.prototype.forEach.call(wrapper.children,function (page) {
+            if (!page.matches('section.docx,.docx') || !page.getClientRects().length) return;
+            bottom = Math.max(bottom,page.getBoundingClientRect().bottom - wrapperRect.top);
+          });
+          if (!bottom) bottom = wrapperRect.height;
+          height = Math.max(height, wrapperRect.top + doc.defaultView.scrollY + bottom + (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0));
+        });
+        return height;
       }
       function semanticRoot(element) {
         if (element.matches('[data-file-preview],[data-preview],[data-testid*="preview"],[data-testid*="artifact"],.docx-wrapper')) return true;
@@ -147,14 +197,18 @@ enum PreviewLayout {
           watch(root); watch(root.parentElement);
           var pages = Array.prototype.slice.call(root.querySelectorAll(pageSelector));
           pages.filter(function (page) { return !pages.some(function (other) { return other !== page && other.contains(page); }); }).forEach(function (page) { fitPage(page,root); });
-          Array.prototype.forEach.call(root.querySelectorAll('iframe,embed,object'),fitFrame);
+          Array.prototype.forEach.call(root.querySelectorAll('iframe,embed,object'),function (frame) { fitFrame(frame,root); });
         });
       }
       function run() {
         pending = false;
+        var state = window.__musePreviewLayoutInstalled;
+        if (state.root && state.root !== document.documentElement) { installPreview(window,embeddedContext,onLayout); return; }
+        window.__musePreviewLayoutInstalled.root = document.documentElement;
         mutation.disconnect();
         requiredObservers = new Set();
-        // Every injected frame owns its document. Authentication and opaque frames keep their layout.
+        window.clearTimeout(timer);
+        // Only the parent of a readable preview activates an embedded document.
         if (window.top === window || embeddedPreview()) layout(document, embeddedPreview());
         observed.forEach(function (element) {
           if (requiredObservers.has(element)) return;
@@ -162,18 +216,14 @@ enum PreviewLayout {
           observed.delete(element);
         });
         if (document.documentElement) mutation.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','width','height','src','srcdoc','hidden','open']});
+        var size = window.innerWidth + ':' + wordHeight(document);
+        if (onLayout && size !== lastSize) { lastSize = size; onLayout(); }
       }
       document.addEventListener('load',schedule,true);
-      window.addEventListener('message',function (event) {
-        if (event.data !== 'muse-shell-preview-context' || event.source !== window.parent) return;
-        if (!window.origin || window.origin === 'null' || event.origin !== window.origin) return;
-        embeddedContext = true;
-        schedule();
-      });
       window.addEventListener('resize',schedule);
       window.addEventListener('orientationchange',schedule);
       if (window.visualViewport) window.visualViewport.addEventListener('resize',schedule);
       run();
-    })();
+    })(window, false);
     """#
 }

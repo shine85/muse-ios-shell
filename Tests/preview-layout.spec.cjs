@@ -18,7 +18,7 @@ async function install(page, html) {
 }
 async function eventually(page, fn, description) {
   await page.waitForFunction(fn, null, { timeout: 2500, polling:50 }).catch(async () => {
-    const geometry = await page.evaluate(() => ({width:innerWidth, nodes:Array.from(document.querySelectorAll('#page,#pageParent,#mount,.docx-wrapper,[data-file-preview]')).map(el => ({tag:el.tagName,id:el.id,w:el.clientWidth,rect:el.getBoundingClientRect().width,style:el.getAttribute('style')}))}));
+    const geometry = await page.evaluate(() => ({width:innerWidth, nodes:Array.from(document.querySelectorAll('#page,#pageParent,#mount,.docx-wrapper,[data-file-preview],iframe')).map(el => ({tag:el.tagName,id:el.id,w:el.clientWidth,h:el.clientHeight,rect:el.getBoundingClientRect().width,style:el.getAttribute('style'),child:el.contentDocument ? {body:el.contentDocument.body.className,style:!!el.contentDocument.querySelector('#muse-shell-preview-layout'),pages:Array.from(el.contentDocument.querySelectorAll('section')).map(p=>({width:p.getBoundingClientRect().width,height:p.getBoundingClientRect().height})),height:el.contentDocument.body.scrollHeight}:null}))}));
     throw new Error(description+': '+JSON.stringify(geometry));
   });
 }
@@ -47,7 +47,7 @@ test('fixed pages fit once, compensate height, and leave their toolbar unscaled'
 
 // Missing ratio handling squashes fixed-size media and iframe outer boxes.
 test('media and iframe outer boxes preserve their declared proportions',async page=>{
-  await install(page,'<div data-file-preview style="width:360px"><img id=image width=800 height=400 src="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'800\' height=\'400\'/%3E"><canvas id=canvas width=800 height=400></canvas><iframe id=frame width=800 height=400 srcdoc="<pre>'+'widecode'.repeat(200)+'</pre>"></iframe></div>');
+  await install(page,'<div data-file-preview style="width:360px"><img id=image width=800 height=400 src="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' width=\'800\' height=\'400\'/%3E"><canvas id=canvas width=800 height=400></canvas><iframe id=frame width=800 height=400 srcdoc="<div data-preview><pre>'+'widecode'.repeat(200)+'</pre></div>"></iframe></div>');
   await eventually(page,()=>Math.abs(document.querySelector('#frame').getBoundingClientRect().height-180)<2,'iframe ratio was not maintained');
   for(const id of ['image','canvas','frame']){const v=await page.locator('#'+id).evaluate(el=>{const r=el.getBoundingClientRect();return{w:r.width,h:r.height};});assert.ok(Math.abs(v.w-360)<1 && Math.abs(v.h-180)<2,id+': '+JSON.stringify(v));}
   await eventually(page,()=>{const d=document.querySelector('#frame').contentDocument;return d && d.body.scrollWidth<=document.querySelector('#frame').clientWidth+1;},'same-origin HTML did not reflow');
@@ -90,6 +90,58 @@ test('non-preview iframe and unrelated dialogs keep their original layout',async
   const frame=page.frames().find(f=>f!==page.mainFrame());
   assert.equal(await frame.evaluate(()=>getComputedStyle(document.querySelector('pre')).whiteSpace),'pre');
   assert.equal(await page.locator('[role=dialog]').evaluate(el=>el.getBoundingClientRect().width),700);
+});
+
+// A readable same-origin login/player iframe is still ordinary content.
+// It must not receive document preview CSS or the embedded body marker.
+test('same-origin ordinary iframe is not treated as a document preview',async page=>{
+  await install(page,`<div data-file-preview style="width:430px"><iframe id=ordinary width=800 height=400 srcdoc="<pre style='white-space:pre'>${'wide-auth-token '.repeat(120)}</pre><video style='width:800px;height:450px'></video>"></iframe></div>`);
+  const frame=page.frames().find(f=>f!==page.mainFrame());
+  assert.equal(await frame.evaluate(()=>document.body.className),'');
+  assert.equal(await frame.evaluate(()=>!!document.querySelector('#muse-shell-preview-layout')),false);
+  assert.equal(await frame.evaluate(()=>getComputedStyle(document.querySelector('pre')).whiteSpace),'pre');
+  assert.equal(await frame.evaluate(()=>getComputedStyle(document.querySelector('video')).height),'450px');
+});
+
+const wordHTML = '<style>html,body{margin:0}.docx-wrapper{padding:30px 0;display:flex;flex-direction:column;align-items:center}.docx{box-sizing:border-box;flex:none;width:816px;height:1056px;padding:96px;overflow:hidden}</style><div class=docx-wrapper><section id=paper class=docx><p>First paragraph</p><p id=last style="margin-top:700px">Last paragraph</p></section></div>';
+
+// document.open preserves Window globals but erases document/window listeners.
+// A stale installed marker must not leave the replacement 816px paper at x=-193.
+test('rewritten Word iframe fits its replacement document and tracks later edits',async page=>{
+  await page.setViewportSize({width:430,height:873});
+  await install(page,'<iframe id=measurement width=600 height=646></iframe><div data-file-preview style="width:430px;height:813px;overflow:auto"><iframe id=word style="width:430px;height:71px;border:0"></iframe></div>');
+  const write=()=>page.locator('#word').evaluate((el,html)=>{el.contentDocument.open();el.contentDocument.write(html);el.contentDocument.close();},wordHTML);
+  await write();
+  await eventually(page,()=>{const p=document.querySelector('#word').contentDocument.querySelector('#paper');return p && Math.abs(p.getBoundingClientRect().width-430)<1 && Math.abs(p.getBoundingClientRect().x)<1;},'rewritten Word paper remained clipped');
+  await page.locator('#word').evaluate(el=>{el.contentDocument.querySelector('.docx-wrapper').appendChild(el.contentDocument.querySelector('#paper').cloneNode(true));});
+  await eventually(page,()=>document.querySelector('#word').getBoundingClientRect().height>=1173,'late second page remained outside the iframe');
+  await write();
+  await eventually(page,()=>{const f=document.querySelector('#word');return f.getBoundingClientRect().height>=617 && f.getBoundingClientRect().height<619;},'replacement document kept stale height');
+  assert.equal(await page.locator('#measurement').evaluate(el=>el.getBoundingClientRect().width),600);
+});
+
+// Treating a Word document like an image preserves an accidental 71px ratio,
+// hiding its last paragraph. Its frame must follow laid-out document height.
+test('Word iframe height exposes all content and refits after host resize',async page=>{
+  await page.setViewportSize({width:430,height:873});
+  await install(page,'<div id=host data-file-preview style="width:430px;height:813px;overflow:auto"><div style="width:884px"><iframe id=word style="width:430px;height:71px;border:0" srcdoc="'+wordHTML.replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'"></iframe></div></div>');
+  await eventually(page,()=>{const f=document.querySelector('#word'),p=f.contentDocument.querySelector('#paper');return p && Math.abs(f.getBoundingClientRect().width-430)<1 && Math.abs(p.getBoundingClientRect().width-430)<1 && f.getBoundingClientRect().height>=617;},'Word frame did not contain its page');
+  const end=await page.locator('#word').evaluate(el=>({bottom:el.contentDocument.querySelector('#last').getBoundingClientRect().bottom,height:el.clientHeight}));
+  assert.ok(end.bottom<end.height,JSON.stringify(end));
+  await page.locator('#host').evaluate(el=>el.style.width='300px');
+  await eventually(page,()=>{const f=document.querySelector('#word'),r=f.contentDocument.querySelector('#paper').getBoundingClientRect();return Math.abs(f.getBoundingClientRect().width-300)<1 && Math.abs(r.width-300)<1 && f.clientHeight>=449 && f.clientHeight<451;},'Word frame did not refit width and height');
+});
+
+// Borders belong to the outer frame, and viewport-dependent wrapper min-height
+// must not feed extra padding back into that viewport on every layout pass.
+test('bordered Word frame contains its content and percentage minimum height settles',async page=>{
+  await page.setViewportSize({width:430,height:873});
+  const html=wordHTML+'<style>html,body{height:100%}.docx-wrapper{min-height:100%}</style>';
+  await install(page,'<div data-file-preview style="width:430px"><iframe id=word width=816 height=71 srcdoc="'+html.replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'"></iframe></div>');
+  await eventually(page,()=>{const f=document.querySelector('#word'),p=f.contentDocument.querySelector('#paper');return p && Math.abs(p.getBoundingClientRect().width-426)<1 && f.clientHeight>=612 && f.clientHeight<=613;},'bordered content height did not settle');
+  const height=await page.locator('#word').evaluate(el=>el.clientHeight);
+  await page.waitForTimeout(150);
+  assert.equal(await page.locator('#word').evaluate(el=>el.clientHeight),height);
 });
 
 (async () => {

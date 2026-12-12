@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
-const {webkit} = require('playwright');
+const playwright = require('playwright');
 const file = path.join(__dirname, '../MuseShell/FilePreviewDiagnostics.swift');
 const source = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
 const embedded = marker => source.includes(marker+' = #"""') ? source.split(marker+' = #"""')[1].split('"""#')[0] : '';
@@ -84,6 +84,62 @@ test('successful file responses and fetch rejection retain bounded labels', asyn
   assert.ok(!events.some(e=>e.source==='fetch' && e.mime==='json' && e.status===200));
 });
 
+// A black video can be a media pipeline failure even when no file download occurs.
+test('media elements expose bounded playback states without exporting source URLs', async page => {
+  await page.evaluate(() => {
+    const root=document.createElement('section');root.setAttribute('data-file-preview','');
+    const video=document.createElement('video');
+    video.setAttribute('src','https://private.example/video.mp4?token=PRIVATE_DOCUMENT_CANARY');
+    video.setAttribute('controls','');
+    root.appendChild(video);document.body.appendChild(root);
+    video.dispatchEvent(new Event('loadstart'));
+    video.dispatchEvent(new Event('loadedmetadata'));
+    video.dispatchEvent(new Event('waiting'));
+    video.dispatchEvent(new Event('error'));
+  });
+  await page.waitForTimeout(30);
+  const events=await page.evaluate(()=>window.fileEvents);
+  assert.ok(events.some(e=>e.source==='media' && e.result==='state' && e.media==='video'));
+  assert.ok(events.some(e=>e.source==='media' && e.result==='failed' && e.media==='video'));
+  const report=JSON.parse(await page.evaluate(summary || '"{}"'));
+  const media=(report.frames || []).flatMap(f=>f.nodes || []).filter(n=>n.role==='media');
+  assert.ok(media.length>=1);
+  assert.equal(media[0].srcPresent,true);
+  assert.ok(!JSON.stringify({events,report}).includes('PRIVATE_DOCUMENT_CANARY'));
+});
+
+test('transient fixed download failure is recorded after its toast disappears', async page => {
+  await page.evaluate(()=>{const button=document.createElement('button');button.textContent='下载';button.onclick=()=>{const toast=document.createElement('div');toast.textContent='下载文件失败';document.body.appendChild(toast);setTimeout(()=>toast.remove(),15);};document.body.appendChild(button);button.click();});
+  await page.waitForTimeout(60);
+  const events=await page.evaluate(()=>window.fileEvents);
+  assert.ok(events.some(e=>e.source==='click' && e.result==='failed' && e.state==='download-failure'));
+});
+
+test('media and download diagnostics survive a rewritten document', async page => {
+  await page.evaluate(() => {
+    document.open();
+    document.write('<section data-file-preview><button id="download">下载</button><video id="media" controls></video></section>');
+    document.close();
+  });
+  await page.waitForTimeout(30);
+  await page.locator('#download').evaluate(button => button.dispatchEvent(new MouseEvent('click', {bubbles:true, cancelable:true, view:window})));
+  await page.locator('#media').evaluate(video => {
+    video.dispatchEvent(new Event('loadstart'));
+    video.dispatchEvent(new Event('waiting'));
+    video.dispatchEvent(new Event('error'));
+  });
+  await page.evaluate(() => {
+    const toast=document.createElement('div');
+    toast.textContent='下载文件失败';
+    document.body.appendChild(toast);
+  });
+  await page.waitForTimeout(50);
+  const events=await page.evaluate(()=>window.fileEvents);
+  assert.ok(events.some(e=>e.source==='click' && e.result==='download'));
+  assert.ok(events.some(e=>e.source==='media' && e.media==='video' && e.state==='waiting'));
+  assert.ok(events.some(e=>e.source==='click' && e.result==='failed' && e.state==='download-failure'));
+});
+
 // An extra fetch wrapper after authentication must not falsify the exported observer state.
 test('production injection order keeps authentication observer activity accurate', async page => {
   assert.equal(JSON.parse(await page.evaluate(authSummary)).fetchObserverActive,true);
@@ -109,7 +165,8 @@ test('uncaught fetch rejection still reaches the page error hook exactly once', 
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const origin='http://127.0.0.1:'+server.address().port;
-  const browser=await webkit.launch({headless:true});let failures=0;
+  const engine=process.env.PREVIEW_BROWSER || 'webkit';
+  const browser=await playwright[engine].launch({headless:true});let failures=0;
   try{for(const t of tests){
     const page=await browser.newPage({viewport:{width:390,height:844}});
     await page.addInitScript(()=>{window.fileEvents=[];window.webkit={messageHandlers:{shellFileDiagnostic:{postMessage(event){window.fileEvents.push(event);}}}};});
@@ -120,5 +177,5 @@ test('uncaught fetch rejection still reaches the page error hook exactly once', 
     catch(e){failures++;console.error('FAIL '+t.name+': '+e.message);}
     finally{await page.close();}
   }}finally{await browser.close();await new Promise(resolve=>server.close(resolve));}
-  console.log((tests.length-failures)+'/'+tests.length+' passed (webkit)');process.exitCode=failures?1:0;
+  console.log((tests.length-failures)+'/'+tests.length+' passed ('+engine+')');process.exitCode=failures?1:0;
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -5,6 +5,19 @@ import UIKit
 
 @MainActor
 final class FilePreviewDiagnosticsTests: XCTestCase {
+    func testMediaAndTransientDownloadFailureUseBoundedLabels() throws {
+        let log = FilePreviewDiagnostics()
+        log.record(["source": "media", "result": "waiting", "media": "video", "state": "waiting", "readyState": 2, "networkState": 2, "code": 4, "url": "private"])
+        log.record(["source": "media", "result": "failed", "media": "video", "state": "error", "readyState": 0, "networkState": 3, "code": 3])
+        log.record(["source": "click", "result": "failed", "state": "download-failure", "text": "下载文件失败"])
+        XCTAssertEqual(log.events.count, 3)
+        XCTAssertEqual(log.events[0]["media"] as? String, "video")
+        XCTAssertEqual(log.events[0]["readyState"] as? Int, 2)
+        XCTAssertNil(log.events[0]["url"])
+        XCTAssertEqual(log.events[2]["state"] as? String, "download-failure")
+        XCTAssertNil(log.events[2]["text"])
+    }
+
     // Page messages are untrusted: arbitrary keys, strings and numeric booleans must not leak.
     func testExportValidatesEveryFieldAndBoundsHistoryAndGeometry() throws {
         let log = FilePreviewDiagnostics()

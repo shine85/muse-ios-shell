@@ -6,11 +6,13 @@ import CoreFoundation
 final class FilePreviewDiagnostics {
     private(set) var events: [[String: Any]] = []
     private static let labels: [String: Set<String>] = [
-        "source": ["fetch", "xhr", "click", "bridge", "wk-download"],
-        "result": ["download", "response", "network-error", "started", "finished", "failed", "cancelled"],
+        "source": ["fetch", "xhr", "click", "bridge", "wk-download", "media"],
+        "result": ["download", "response", "network-error", "started", "finished", "failed", "cancelled", "state", "waiting", "playing"],
         "method": ["GET", "POST", "other"],
         "mime": ["word", "pdf", "sheet", "presentation", "text", "json", "html", "binary", "other", "missing"],
-        "error": ["TypeError", "AbortError", "NetworkError", "SecurityError", "SyntaxError", "other"]
+        "error": ["TypeError", "AbortError", "NetworkError", "SecurityError", "SyntaxError", "other"],
+        "media": ["video", "audio"],
+        "state": ["loadstart", "loadedmetadata", "loadeddata", "canplay", "play", "playing", "waiting", "stalled", "suspend", "abort", "error", "emptied", "pause", "ended", "download-failure"]
     ]
 
     func record(_ event: [String: Any]) {
@@ -22,7 +24,7 @@ final class FilePreviewDiagnostics {
         for (key, values) in Self.labels {
             if let value = event[key] as? String, values.contains(value) { safe[key] = value }
         }
-        for (key, range) in ["status": 0...599, "code": -100_000...100_000, "elapsedMs": 0...120_000] {
+        for (key, range) in ["status": 0...599, "code": -100_000...100_000, "elapsedMs": 0...120_000, "readyState": 0...4, "networkState": 0...3] {
             if let value = Self.integer(event[key], range: range) { safe[key] = value }
         }
         events.append(safe)
@@ -40,10 +42,10 @@ final class FilePreviewDiagnostics {
                 if let access = frame["access"] as? String, ["readable", "opaque"].contains(access) { safe["access"] = access }
                 if let nodes = frame["nodes"] as? [[String: Any]] {
                     safe["nodes"] = nodes.prefix(24).compactMap { node -> [String: Any]? in
-                        guard let role = node["role"] as? String, ["preview", "docx-wrapper", "fixed-page", "heading", "paragraph", "iframe", "canvas"].contains(role) else { return nil }
-                        var entry = Self.metrics(node, keys: ["x", "y", "width", "height", "scrollWidth", "scrollHeight", "fontSize", "lineHeight", "zoom"])
+                        guard let role = node["role"] as? String, ["preview", "docx-wrapper", "fixed-page", "heading", "paragraph", "iframe", "canvas", "media"].contains(role) else { return nil }
+                        var entry = Self.metrics(node, keys: ["x", "y", "width", "height", "scrollWidth", "scrollHeight", "fontSize", "lineHeight", "zoom", "readyState", "networkState", "mediaErrorCode"])
                         entry["role"] = role
-                        for key in ["visible", "transformed"] { if let value = Self.boolean(node[key]) { entry[key] = value } }
+                        for key in ["visible", "transformed", "srcPresent", "currentSrcPresent", "paused", "muted", "controls", "autoplay"] { if let value = Self.boolean(node[key]) { entry[key] = value } }
                         for key in ["overflowX", "overflowY"] {
                             if let value = node[key] as? String, ["visible", "hidden", "clip", "scroll", "auto"].contains(value) { entry[key] = value }
                         }
@@ -99,6 +101,23 @@ final class FilePreviewDiagnostics {
       window.__museFileDiagnosticInstalled=true;
       var lastDownload=-Infinity;
       function send(event){try{window.webkit.messageHandlers.shellFileDiagnostic.postMessage(event);}catch(_){}}
+      var failureText='下载文件失败';
+      var toastObserver=new MutationObserver(function(records){if(performance.now()-lastDownload>15000)return;for(var i=0;i<records.length;i++){var record=records[i],nodes=record.addedNodes;if(record.type==='characterData')nodes=[record.target.parentElement];for(var j=0;j<nodes.length;j++){var node=nodes[j];if(!node || node.nodeType!==1)continue;var text=node.textContent || '';if(text===failureText || (node.querySelector && Array.prototype.some.call(node.querySelectorAll('*'),function(child){return child.textContent===failureText;}))){send({source:'click',result:'failed',state:'download-failure'});return;}}}});
+      var eventListenersInstalled=false,observerConnected=false;
+      function installListeners(){
+        if(!eventListenersInstalled){
+          eventListenersInstalled=true;
+          window.removeEventListener('click',onClick,true);
+          window.addEventListener('click',onClick,true);
+          Object.keys(mediaStates).forEach(function(type){window.removeEventListener(type,onMedia,true);window.addEventListener(type,onMedia,true);});
+        }
+        if(!observerConnected && document.documentElement){
+          observerConnected=true;
+          toastObserver.observe(document,{subtree:true,childList:true,characterData:true});
+        }
+        if(!observerConnected)setTimeout(installListeners,0);
+      }
+      function rearm(){eventListenersInstalled=false;observerConnected=false;setTimeout(installListeners,0);}
       function mime(value){
         var type=String(value || '').split(';')[0].toLowerCase();
         var types={'application/msword':'word','application/vnd.openxmlformats-officedocument.wordprocessingml.document':'word','application/pdf':'pdf','application/vnd.ms-excel':'sheet','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'sheet','application/vnd.ms-powerpoint':'presentation','application/vnd.openxmlformats-officedocument.presentationml.presentation':'presentation','text/plain':'text','text/csv':'text','application/json':'json','text/html':'html','application/octet-stream':'binary'};
@@ -111,12 +130,12 @@ final class FilePreviewDiagnostics {
         if(status>=400 || status===0 || ['word','pdf','sheet','presentation','binary'].indexOf(label)>=0 || performance.now()-lastDownload<15000)
           send({source:source,result:'response',status:status,mime:label,method:verb,elapsedMs:elapsed(start)});
       }
-      document.addEventListener('click',function(event){
+      function onClick(event){
         var target=event.target && event.target.closest ? event.target.closest('a,button,[role=button]') : null;
         if(!target)return;
         if(!target.hasAttribute('download') && !/下载|download/i.test((target.getAttribute('aria-label') || '')+' '+target.textContent.slice(0,100)))return;
         lastDownload=performance.now();send({source:'click',result:'download'});
-      },true);
+      }
       var originalFetch=window.fetch;
       window.fetch=function(){
         var start=performance.now(),input=arguments[0],options=arguments[1];
@@ -145,6 +164,23 @@ final class FilePreviewDiagnostics {
         xhr.addEventListener('loadend',done);
         try{return xhrSend.apply(this,arguments);}catch(error){xhr.removeEventListener('loadend',done);throw error;}
       };
+      var mediaStates={loadstart:'state',loadedmetadata:'state',loadeddata:'state',canplay:'state',play:'state',playing:'playing',waiting:'waiting',stalled:'waiting',suspend:'state',abort:'state',error:'failed',emptied:'state',pause:'state',ended:'state'};
+      function onMedia(event){
+        var element=event.target;if(!element || (element.tagName!=='VIDEO' && element.tagName!=='AUDIO'))return;
+        var error=element.error;
+        var type=event.type;
+        send({source:'media',result:type==='error'?'failed':mediaStates[type],media:element.tagName.toLowerCase(),state:type,readyState:element.readyState,networkState:element.networkState,code:error && error.code});
+      }
+      // document.open/write can clear listeners and observers; re-arm after the new root exists.
+      var originalOpen=Document.prototype.open,originalClose=Document.prototype.close;
+      Document.prototype.open=function(){var result=originalOpen.apply(this,arguments);rearm();return result;};
+      Document.prototype.close=function(){var result=originalClose.apply(this,arguments);rearm();return result;};
+      installListeners();
+      window.addEventListener('DOMContentLoaded',rearm,true);
+      setTimeout(installListeners,0);
+      // Some WebKit versions clear window/document listeners during document.open.
+      // A single low-frequency health check reattaches them after replacement.
+      setInterval(installListeners,100);
     })();
     """#
 
@@ -170,8 +206,8 @@ final class FilePreviewDiagnostics {
         for(var i=0;i<roots.length && i<16;i++){
           var root=roots[i];if(!root.getClientRects().length)continue;node(root,root.classList.contains('docx-wrapper')?'docx-wrapper':'preview');
           entry.paragraphCount+=root.querySelectorAll('p').length;
-          var elements=root.querySelectorAll('.docx-wrapper,section.docx,[data-fixed-page],[data-page-number][data-page-width],h1,h2,h3,p,iframe,canvas');
-          for(var j=0;j<elements.length && entry.nodes.length<24;j++){var el=elements[j];node(el,el.classList.contains('docx-wrapper')?'docx-wrapper':el.matches('section.docx,[data-fixed-page],[data-page-number][data-page-width]')?'fixed-page':/^H[123]$/.test(el.tagName)?'heading':el.tagName==='P'?'paragraph':el.tagName.toLowerCase());}
+          var elements=root.querySelectorAll('.docx-wrapper,section.docx,[data-fixed-page],[data-page-number][data-page-width],h1,h2,h3,p,iframe,canvas,video,audio');
+          for(var j=0;j<elements.length && entry.nodes.length<24;j++){var el=elements[j],role=el.classList.contains('docx-wrapper')?'docx-wrapper':el.matches('section.docx,[data-fixed-page],[data-page-number][data-page-width]')?'fixed-page':/^H[123]$/.test(el.tagName)?'heading':el.tagName==='P'?'paragraph':el.matches('video,audio')?'media':el.tagName.toLowerCase();node(el,role);if(role==='media'){var mediaError=el.error,mediaNode=entry.nodes[entry.nodes.length-1];mediaNode.srcPresent=!!el.getAttribute('src');mediaNode.currentSrcPresent=!!el.currentSrc;mediaNode.readyState=el.readyState;mediaNode.networkState=el.networkState;mediaNode.mediaErrorCode=mediaError ? mediaError.code : 0;mediaNode.paused=el.paused;mediaNode.muted=el.muted;mediaNode.controls=el.controls;mediaNode.autoplay=el.autoplay;}}
         }
         if(body){var walker=doc.createTreeWalker(body,4),text,count=0;while((text=walker.nextNode()) && count++<3000){if(text.nodeValue.trim()==='下载文件失败' && text.parentElement && text.parentElement.getClientRects().length){failure=true;break;}}}
         var children=doc.querySelectorAll('iframe');for(var k=0;k<children.length && frames.length<8;k++)scan(children[k].contentWindow,depth+1);
