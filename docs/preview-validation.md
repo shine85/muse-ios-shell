@@ -1,5 +1,7 @@
 # 预览候选的验证与交付
 
+2026-12-12 最新可安装候选：提交 `3978489e3fc37a50bef92d2df5184a886ceb06b6` 的隔离 CI run `48950450863` 成功（36 项 XCTest、认证 Node/原生回归及 iOS 16.0 arm64 设备构建）。候选包含 Word 布局修复、媒体/下载故障诊断，以及仅从 HTTP 失败响应导出已观测白名单错误码的修正。IPA：[MuseShell-preview-validation-unsigned.ipa](../build/preview-validation-3978489/MuseShell-preview-validation-3978489e3fc37a50bef92d2df5184a886ceb06b6-1/MuseShell-preview-validation-unsigned.ipa)，585011 字节，SHA256 `e5f43affbdb2c6eb4b18e124a523c31938f6332f3c93e35e9548df7c48d3b330`；Mach-O 为 arm64、最低 iOS 16.0、无代码签名和 provisioning profile。须用用户现有签名方式签名后安装。此候选尚无 iOS 16.2 真机验收；下载和视频仅补齐可关联诊断，不能据 CI 声称真实 Muse 资源已修复。认证日志里的 token HTTP 401 仍是服务端真实拒绝，白名单分类不会把失败转成成功，也不改 UA、请求或重试行为。下载完整 XCTest 和设备构建日志见同目录 `preview-validation-results-.../`；工作流上传记录确认 run 成功。
+
 2026-12-12 15:00 认证故障复核：`诊断/museshell-debug-1797054988.txt` 的页面错误报告显示 `/api/auth/check` 返回 200，而 `/api/hatch/token` 多次返回 401；同一报告的原生桥接事件也记录该 token 请求从收到响应头到结束均为 401，页面收到相同状态。现有证据证明客户端桥接没有把成功响应改成失败，但请求是否缺少服务端所需上下文、服务端 VM/session 绑定状态，以及网络出口因素均未证明。该报告没有导出响应错误码；`hatch_vm_auth_no_match` 是其他抓包中见过的服务端码，不能移植认定为这次错误原因。截图里的换节点建议只是个案，不据此改节点、UA、认证请求或添加重试。
 
 

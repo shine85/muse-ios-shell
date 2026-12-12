@@ -1,5 +1,7 @@
 # App 内在线附件预览
 
+2026-12-12 最新候选 `3978489e3fc37a50bef92d2df5184a886ceb06b6` 已通过隔离 CI run `48950450863`，含 Word iframe 重排修复及媒体/WKDownload 现场诊断。可安装 IPA 和 SHA256 见 [验证与交付记录](preview-validation.md)。下载失败和视频黑屏的原现场报告没有关联到对应文件或媒体请求，所以它们尚未行为修复；安装该候选后，在问题发生时立刻导出页面错误报告，需包含 `filePreviewDiagnostics`，再按 `wk-download` 的 response/status/终态或媒体节点状态与错误码定位。token 401 错误码现在只在失败响应中安全分类，服务端拒绝仍如实传递。
+
 2026-12-12：build155 的 13:56 报告确认页面错误与文件预览不是同一问题：`/api/auth/check` 为 200，`/api/hatch/token` 多次为 401；原生桥接和页面观察到相同 HTTP 状态，因此目前没有证据表明 App 把服务端成功改成了失败。该报告没带响应错误码，不能把别次抓包里的 `hatch_vm_auth_no_match` 直接当成本次根因。新诊断仅放行已有抓包真实观测到的该错误码，且仅对 HTTP 失败响应记录，其他码不导出；它只补充下一次故障分类，不改变认证请求。在拿到同一故障的错误码及服务端会话证据前，不盲目改 UA、节点或重试。
 
 同日 13:45 附件诊断中视频两次到达 `loadeddata` / `canplay` / `playing`，随后暂停；没有 `waiting`、`stalled` 或媒体 `error`。其中通用 fetch 403 / TypeError 没有请求地址，不能确定与视频或下载有关。13:56 报告附件事件仅有 8 条 fetch 401，没有 WKDownload、点击或媒体事件。因此下载与黑屏的失败层仍未证实，不更换原 WKDownload 或播放器请求路由；下一步应由带当前 Word 布局代码的候选，在用户再次遇到下载失败或视频黑屏时立即导出包含 `filePreviewDiagnostics` 的页面错误报告。若下载失败，需观察 `wk-download` response/status 与终态；若视频问题复现，需观察 media snapshot / errorCode，以及当时相邻的 fetch/XHR 失败数量和时序。`diagnosticsVersion: 1` 且无这些事件的报告不足以支持行为修复。
