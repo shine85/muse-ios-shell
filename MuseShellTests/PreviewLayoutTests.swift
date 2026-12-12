@@ -1,6 +1,7 @@
 import XCTest
 import WebKit
 import UIKit
+import SwiftUI
 @testable import MuseShell
 
 @MainActor
@@ -56,6 +57,32 @@ final class PreviewLayoutTests: XCTestCase {
         XCTAssertEqual(reachable, true)
         _ = try await webView.callAsyncJavaScript("const doc=document.querySelector('#word').contentDocument;doc.open();doc.write('<p>Ordinary content</p>');doc.close();", arguments: [:], in: nil, contentWorld: .page)
         try await waitUntil(webView, expression: "document.querySelector('#word').style.getPropertyValue('flex-shrink')===''")
+    }
+
+    func testProductionScriptsFitWordContainerAndExposeLastSection() async throws {
+        let html = "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{margin:0}</style><button id=toolbar style='font-size:16px'>Word</button><div class=docx-container style='width:390px;height:760px;overflow:auto'><iframe id=word style='border:0;width:884px;height:248px'></iframe></div>"
+        let server = try LoopbackHTTPServer { _ in
+            (200, ["Content-Type": "text/html"], Data(html.utf8))
+        }
+        defer { server.stop() }
+        let model = WebViewModel()
+        let host = UIHostingController(rootView: WebView(url: server.url, model: model))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 430, height: 873))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        let deadline = Date().addingTimeInterval(30)
+        while model.webView == nil && Date() < deadline {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        let webView = try XCTUnwrap(model.webView)
+        try await waitUntil(webView, expression: "document.readyState==='complete' && !!document.querySelector('#word')")
+        let word = "<style>html,body{margin:0}.docx-wrapper{padding:30px;display:flex;flex-direction:column;align-items:center}.docx{box-sizing:border-box;flex:none;width:816px;height:1056px;padding:96px;overflow:hidden}</style><div class=docx-wrapper><section class=docx><p>First paragraph</p><p id=last style='margin-top:700px'>Last paragraph</p></section></div>"
+        _ = try await webView.callAsyncJavaScript("const d=document.querySelector('#word').contentDocument;d.open();d.write(html);d.close();", arguments: ["html": word], in: nil, contentWorld: .page)
+        try await waitUntil(webView, expression: "(() => {const f=document.querySelector('#word'),p=f.contentDocument.querySelector('#last');return p && f.clientWidth===390 && f.clientHeight>=487 && p.getBoundingClientRect().bottom<f.contentWindow.innerHeight;})()")
+        let font = try await webView.evaluateJavaScript("getComputedStyle(document.querySelector('#toolbar')).fontSize") as? String
+        XCTAssertEqual(font, "16px")
+        XCTAssertEqual(AppVersion.version, Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
     }
 
     private func waitUntil(_ webView: WKWebView, expression: String) async throws {

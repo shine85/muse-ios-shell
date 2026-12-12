@@ -26,6 +26,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 2
+
+      - name: Verify incremented app version
+        run: |
+          python3 Tests/version_contract_test.py
+          python3 Scripts/verify-version.py HEAD^
 
       - name: Verify toolchain
         run: |
@@ -133,6 +139,8 @@ jobs:
           APP_PATH=tmp/preview-validation/Device/Build/Products/Release-iphoneos/MuseShell.app
           test -d "$APP_PATH"
           MINIMUM_OS=$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP_PATH/Info.plist")
+          APP_VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP_PATH/Info.plist")
+          APP_BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP_PATH/Info.plist")
           test "$MINIMUM_OS" = "16.0"
           xcrun lipo "$APP_PATH/MuseShell" -verify_arch arm64
           mkdir -p tmp/preview-validation/Payload
@@ -142,6 +150,7 @@ jobs:
           shasum -a 256 MuseShell-preview-validation-unsigned.ipa > SHA256SUMS.txt
           printf 'commit=%s\nminimum_os=%s\nrun_id=%s\nrun_attempt=%s\n' \
             "$GITHUB_SHA" "$MINIMUM_OS" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > candidate.txt
+          printf 'version=%s\nbuild=%s\n' "$APP_VERSION" "$APP_BUILD" >> candidate.txt
 
       - name: Upload test evidence
         if: always()

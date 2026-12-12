@@ -1,8 +1,12 @@
 # 预览候选的验证与交付
 
-2026-12-12 Word 截断修复正在验证：19:29 报告显示正文 27 段仍在，内容高 538.83px，子 iframe viewport 却仅 248px。已有 viewer 缩放的短 column flex 容器在真实 WebKit 中复现了同组外框几何；Word iframe 现在保留测得的内容高度，避免 flex 再次压缩。同一 frame 改普通内容时恢复原样式及优先级；末段同时验证滚动后的上下可见边界。新增回归先红后绿，完整布局 13/13、桥接 25/25、诊断 10/10、认证 Node 三套通过，新增真实 WK 用例待本轮 CI。视频由用户确认目前不黑屏；新报告记录四次 playing、无媒体 error。间歇页面错误仍未证实解决：本份 token 两次 200，WebSocket 有 4008/1006 后重连 opened，不能把旧 token401 当作本次确定原因。下方历史候选及历史故障记录保留为对照。
+2026-12-13 当前候选：1.1.2（112），原生 CI 和新 IPA 尚待本轮执行。用户确认上一包 de067fa 的 Word 直接预览没有改善；视频、下载正常，当前未再出现“出错了，重试”。此前的 flex 高度修复不足以覆盖实际入口，不作为真机成功证据。
 
-2026-12-12 最新候选：`8b039985d12d968a35472bb4bc678a18948ae5b8`，隔离 CI run `48963090887` 全部成功。IPA：[MuseShell-preview-validation-unsigned.ipa](../build/preview-validation-8b03998/MuseShell-preview-validation-unsigned.ipa)，585214 字节，SHA256 `73a1dc265430e76eeca3f0033ff687f624853633230ab6c74b01f86cd9589492`；arm64、最低 iOS 16.0、未签名，需用用户既有签名方式安装。37 个唯一 XCTest 与源码逐项相等，失败 0、跳过 0；三套 Node/三套原生认证及 Release 设备构建通过。两个原始 artifact ZIP 摘要与 GitHub digest 一致；IPA 与包内 SHA256SUMS 及 candidate.txt 匹配。证据：[verification.json](../build/preview-validation-8b03998/verification.json)、同目录 CI/模拟器/设备日志、原始 ZIP 与 xcresult。构建仍有既有警告，不等于零警告；iOS 16.2 真机未验收。
+本轮用两段生产脚本组合复现：仅带 docx-container 的父容器没有被 PreviewLayout 顶层根选择器识别，iframe 高度停在 248px；补齐识别后，旧菜单兼容 CSS 又把 iframe 强制为视口宽度，覆盖布局脚本按容器算出的 390px。现将 docx-container 纳入布局根，删除旧菜单脚本的 Word 尺寸 CSS 和子 iframe 泛化 zoom，让 PreviewLayout 统一负责预览布局。已有 Word 高度、flex 恢复和文档重写处理继续保留。
+
+新回归已观察两阶段失败后通过，完整 WebKit 布局 14/14、桥接 25/25、诊断 10/10、认证 Node 三套、版本单测 5/5 通过，独立只读复核无阻塞。新增真实生产 WebView 原生回归，预期总计 39 项 XCTest，尚待 macOS CI；实际 iOS 16.2 Word 效果未验收。菜单和错误报告直接读取 Bundle 版本与 build；三套构建工作流拒绝相对父提交复用或降低任一版本字段，同 SHA 的失败重跑仍属同一候选。
+
+2026-12-12 历史候选：`8b039985d12d968a35472bb4bc678a18948ae5b8`，隔离 CI run `48963090887` 全部成功。IPA：[MuseShell-preview-validation-unsigned.ipa](../build/preview-validation-8b03998/MuseShell-preview-validation-unsigned.ipa)，585214 字节，SHA256 `73a1dc265430e76eeca3f0033ff687f624853633230ab6c74b01f86cd9589492`；arm64、最低 iOS 16.0、未签名，需用用户既有签名方式安装。37 个唯一 XCTest 与源码逐项相等，失败 0、跳过 0；三套 Node/三套原生认证及 Release 设备构建通过。两个原始 artifact ZIP 摘要与 GitHub digest 一致；IPA 与包内 SHA256SUMS 及 candidate.txt 匹配。证据：[verification.json](../build/preview-validation-8b03998/verification.json)、同目录 CI/模拟器/设备日志、原始 ZIP 与 xcresult。构建仍有既有警告，不等于零警告；iOS 16.2 真机未验收。
 
 本次下载修复：真实 WebKit 复现隐藏临时 `<a download>` 被当成原位来源、移除后取消 blob 读取。现在来源判断由 `canMount` 统一用于读取、HTTP 来源认领和已有阅读区布局：隐藏、透明或零尺寸来源使用已有补充阅读页，正常离屏附件与重新设为可见的子容器仍原位展示；离开来源页面仍清理对应预览。新增 WKWebView 集成用例已实际读取七种临时链接文件并验证 pagehide 清理；本地完整 WebKit 桥接 25/25、布局 11/11、诊断 10/10 与认证三套通过，独立复审通过。该修复不等于已证明用户每次下载失败都由此引起；即时释放 blob URL、真实 Muse 下载、视频黑屏和 token 401 仍需分别验收。候选继续包含下述 Word 布局修复，UA、认证和 HTTP 请求路由未改。
 
@@ -67,7 +71,7 @@
 `.github/workflows/preview-validation.yml` 由 `codex/preview-validation` 分支 push 或手动触发，权限为 `contents: read`，不创建 Release/tag、不修改远端文件。固定 Xcode 16.4 与 iPhone 16 / iOS 18.5 模拟器；工具链或设备缺失会明确失败，不能把现代模拟器结果当 iOS 16.2 验收。
 
 1. 执行现有三套认证 Node 回归。
-2. 执行三套共享 HTTP 夹具的原生认证回归，再由 XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 37 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
+2. 执行三套共享 HTTP 夹具的原生认证回归，再由 XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 39 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
 3. 不设置该条件，构建最低 iOS 16.0 的 Release arm64 设备包。
 4. 上传未签名 IPA、SHA256SUMS、构建 SHA/运行编号与测试证据，保留 14 天；任一步失败不会交付 IPA。
 

@@ -17,6 +17,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
+      - name: Verify incremented app version
+        run: |
+          python3 Tests/version_contract_test.py
+          python3 Scripts/verify-version.py HEAD^
+
       - name: Select Xcode
         run: |
           ls -d /Applications/Xcode*.app || true

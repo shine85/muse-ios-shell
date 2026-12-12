@@ -8,7 +8,7 @@ enum PreviewLayout {
       var previous = window.__musePreviewLayoutInstalled;
       if (previous && previous.root === document.documentElement) { previous.refresh(embedded,onLayout); return; }
       if (previous) previous.dispose();
-      var rootSelector = '[data-file-preview],[data-preview],[data-testid*="preview"],[data-testid*="artifact"],[class*="preview"],[class*="viewer"],[class*="artifact"],.docx-wrapper';
+      var rootSelector = '[data-file-preview],[data-preview],[data-testid*="preview"],[data-testid*="artifact"],[class*="preview"],[class*="viewer"],[class*="artifact"],[class*="docx-container"],.docx-wrapper';
       var pageSelector = '[data-fixed-page],.docx-wrapper>section.docx,.docx-wrapper>.docx,[data-page-number][data-page-width]';
       var pending = false;
       var embeddedContext = !!embedded;
@@ -182,7 +182,7 @@ enum PreviewLayout {
         return height;
       }
       function semanticRoot(element) {
-        if (element.matches('[data-file-preview],[data-preview],[data-testid*="preview"],[data-testid*="artifact"],.docx-wrapper')) return true;
+        if (element.matches('[data-file-preview],[data-preview],[data-testid*="preview"],[data-testid*="artifact"],[class*="docx-container"],.docx-wrapper')) return true;
         var names = (element.getAttribute('class') || '').split(/\s+/);
         return names.some(function (name) { return name.indexOf('muse-shell-') !== 0 && /preview|viewer|artifact/i.test(name); });
       }

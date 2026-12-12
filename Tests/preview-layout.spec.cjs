@@ -7,6 +7,8 @@ const playwright = require('playwright');
 const sourcePath = path.join(root, 'MuseShell/PreviewLayout.swift');
 const source = fs.existsSync(sourcePath) ? fs.readFileSync(sourcePath, 'utf8') : '';
 const script = source.includes('static let script = #"""') ? source.split('static let script = #"""')[1].split('"""#')[0] : '';
+const webViewSource = fs.readFileSync(path.join(root, 'MuseShell/WebView.swift'), 'utf8');
+const menuScript = webViewSource.split('let menuPointerFix = """')[1].split('"""')[0];
 const tests = [];
 function test(name, body) { tests.push({ name, body }); }
 async function install(page, html) {
@@ -154,6 +156,15 @@ test('Word frame keeps its content height inside a scaled flex viewer',async pag
   const v=await page.evaluate(()=>{const f=document.querySelector('#word'),slot=document.querySelector('#slot'),end=f.contentDocument.querySelector('#last').getBoundingClientRect();slot.scrollTop=Math.ceil(end.bottom-slot.clientHeight)+1;const fr=f.getBoundingClientRect(),sr=slot.getBoundingClientRect(),scale=fr.height/f.clientHeight;return{height:f.clientHeight,scroll:slot.scrollTop,lastTop:fr.top+end.top*scale,lastBottom:fr.top+end.bottom*scale,slotTop:sr.top,slotBottom:sr.bottom,scale:slot.style.transform,font:getComputedStyle(document.querySelector('#toolbar')).fontSize};});
   assert.ok(v.height>=539 && v.scroll>0 && v.lastTop>=v.slotTop-1 && v.lastBottom<=v.slotBottom+1,JSON.stringify(v));
   assert.equal(v.scale,'scale(2.0558)');assert.equal(v.font,'16px');
+});
+
+test('Word container activates fitting with the shipped compatibility script',async page=>{
+  await page.setViewportSize({width:430,height:873});
+  await page.addInitScript({content:menuScript});
+  const html=wordHTML.replace('padding:30px 0','padding:30px');
+  await install(page,'<button id=toolbar style="font-size:16px">Word 示例</button><div class=docx-container style="width:390px;height:760px;overflow:auto"><iframe id=word style="border:0;width:884px;height:248px" srcdoc="'+html.replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'"></iframe></div>');
+  await eventually(page,()=>{const f=document.querySelector('#word'),p=f.contentDocument.querySelector('#last');return p && Math.abs(f.clientWidth-390)<1 && f.clientHeight>=487 && p.getBoundingClientRect().bottom<f.contentWindow.innerHeight;},'production Word container did not activate content-sized fitting');
+  assert.equal(await page.locator('#toolbar').evaluate(el=>getComputedStyle(el).fontSize),'16px');
 });
 
 test('Word frame flex ownership ends when its document becomes ordinary content',async page=>{

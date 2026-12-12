@@ -79,6 +79,8 @@ final class FilePreviewDiagnosticsTests: XCTestCase {
         XCTAssertFalse(text.contains(secret))
         let report = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
         XCTAssertEqual(report["fileSnapshotAvailable"] as? Bool, true)
+        XCTAssertEqual(report["version"] as? String, Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        XCTAssertEqual(report["build"] as? String, Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String)
         let files = try XCTUnwrap(report["filePreviewDiagnostics"] as? [String: Any])
         let frames = try XCTUnwrap(files["frames"] as? [[String: Any]])
         let nodes = try XCTUnwrap(frames.first?["nodes"] as? [[String: Any]])

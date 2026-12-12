@@ -119,11 +119,12 @@ final class WebViewModel: ObservableObject {
             webView.evaluateJavaScript(script) { result, error in
                 let snapshot = result as? [String: Any]
                 let auth = self.authDiagnostics.export(pageSummary: snapshot?["auth"] as? String, url: webView.url,
-                    build: Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown")
+                    build: AppVersion.build)
                 guard let bytes = auth.data(using: .utf8),
                       var report = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any] else {
                     continuation.resume(returning: "诊断序列化失败"); return
                 }
+                report["version"] = AppVersion.version
                 report["filePreviewDiagnostics"] = self.fileDiagnostics.export(snapshot: snapshot?["files"] as? String)
                 report["fileSnapshotAvailable"] = snapshot?["files"] is String && error == nil
                 guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) else {
@@ -653,17 +654,11 @@ struct WebView: UIViewRepresentable {
           }
           function fix() {
             try {
-              if (window.top !== window) {
-                var bsw = Math.max(document.body ? document.body.scrollWidth : 0, document.documentElement ? document.documentElement.scrollWidth : 0);
-                if (document.body && bsw > window.innerWidth + 4 && !document.body.style.zoom) {
-                  document.body.style.zoom = (window.innerWidth / bsw).toFixed(3);
-                }
-                return;
-              }
+              if (window.top !== window) return;
               if (!document.getElementById('shellDockCss')) {
                 var st = document.createElement('style');
                 st.id = 'shellDockCss';
-                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}iframe,img,video,pre,table,canvas,embed,object{max-width:100% !important;}pre,code{white-space:pre-wrap !important;word-break:break-word !important;}[class*="editor"] [class*="line"],[class*="code"] [class*="line"],[class*="Editor"] [class*="line"]{white-space:pre-wrap !important;word-break:break-all !important;}table{display:block !important;overflow-x:auto !important;}[class*="docx-container"]{max-width:100vw !important;overflow-x:hidden !important;}[class*="docx-container"] iframe{width:100vw !important;max-width:100vw !important;}';
+                st.textContent = '[data-hatch-dock]:has(nav){display:flex !important;}*{--hatch-shell-nav-inset:0px !important;}textarea,input,[contenteditable]{font-size:16px !important;}[data-hatch-shell-composer-layer]{left:0 !important;}iframe,img,video,pre,table,canvas,embed,object{max-width:100% !important;}pre,code{white-space:pre-wrap !important;word-break:break-word !important;}[class*="editor"] [class*="line"],[class*="code"] [class*="line"],[class*="Editor"] [class*="line"]{white-space:pre-wrap !important;word-break:break-all !important;}table{display:block !important;overflow-x:auto !important;}';
                 document.documentElement.appendChild(st);
               }
               var btn = findMenuBtn();

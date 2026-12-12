@@ -39,7 +39,7 @@ struct ContentView: View {
                             .onEnded { _ in dragStart = nil }
                     )
             }
-            .confirmationDialog("MuseShell", isPresented: $showMenu, titleVisibility: .hidden) {
+            .confirmationDialog("MuseShell " + AppVersion.display, isPresented: $showMenu, titleVisibility: .visible) {
                 Button("导入登录 Cookie") { showCookieImport = true }
                 Button("页面错误（调试）") { showDebug = true }
                 Button("取消", role: .cancel) {}
@@ -144,7 +144,7 @@ struct DebugView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
-            .navigationTitle("页面错误")
+            .navigationTitle("页面错误 · " + AppVersion.display)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
