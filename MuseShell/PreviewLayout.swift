@@ -17,6 +17,7 @@ enum PreviewLayout {
       var lastSize;
       var owned = new WeakMap();
       var ratios = new WeakMap();
+      var wordHosts = new Set();
       var observed = new Set();
       var requiredObservers;
       var mutation = new window.MutationObserver(schedule);
@@ -78,11 +79,11 @@ enum PreviewLayout {
         });
         owned.delete(element);
       }
-      function setOwned(element, values) {
+      function setOwned(element, values, priority) {
         var entries = {};
         Object.keys(values).forEach(function (key) {
           entries[key] = { value:element.style.getPropertyValue(key), priority:element.style.getPropertyPriority(key) };
-          element.style.setProperty(key, values[key]);
+          element.style.setProperty(key, values[key], priority || '');
           entries[key].applied = element.style.getPropertyValue(key);
           entries[key].appliedPriority = element.style.getPropertyPriority(key);
         });
@@ -117,6 +118,24 @@ enum PreviewLayout {
         });
         watch(parent);
       }
+      // A zoomed desktop slot can clip the document even when its paper fits.
+      // Keep the viewer's zoom and give longer pages a scrollable outer viewport.
+      function fitWordHost(frame, root) {
+        for (var el = frame.parentElement; el; el = el.parentElement) {
+          if (wordHosts.has(el)) break;
+          var style = window.getComputedStyle(el);
+          var zoom = parseFloat(style.zoom) || 1;
+          var slot = el !== root && el.childElementCount === 1 && zoom < 0.999;
+          var clipped = style.overflowY === 'hidden' || style.overflowY === 'clip';
+          if (slot || clipped) {
+            var values = slot ? {'height':'auto','max-height':'none','flex-shrink':'0'} : {};
+            if (clipped) values['overflow-y'] = 'auto';
+            setOwned(el,values,'important');
+            wordHosts.add(el);
+          }
+          if (el === root) break;
+        }
+      }
       function fitFrame(frame, root) {
         release(frame);
         // Only a readable preview document can opt into content-sized Word layout.
@@ -127,6 +146,7 @@ enum PreviewLayout {
         }
         var word = doc && doc.querySelector('.docx-wrapper>section.docx,.docx-wrapper>.docx');
         var previewDocument = doc && doc.querySelector(embeddedPreviewSelector);
+        if (word) fitWordHost(frame, root);
         var declaredWidth = parseFloat(frame.getAttribute('width'));
         var declaredHeight = parseFloat(frame.getAttribute('height'));
         var ratio = declaredWidth > 0 && declaredHeight > 0 ? declaredWidth / declaredHeight : ratios.get(frame);
@@ -139,7 +159,8 @@ enum PreviewLayout {
         }
         if (ratio) {
           var width = contentWidth(frame.parentElement);
-          width = Math.min(width, contentWidth(root));
+          var units = word ? wordUnits(frame,doc) : 1;
+          width = Math.min(width, contentWidth(root) * units);
           if (declaredWidth > 0) width = Math.min(width, declaredWidth);
           if (width > 0) {
             frame.style.setProperty('box-sizing','border-box');
@@ -161,9 +182,14 @@ enum PreviewLayout {
         if (height > 0) {
           // A column flex viewer must not shrink the readable document back to
           // its old slot height after the paper has been measured.
-          setOwned(frame, {'flex-shrink':'0'});
-          frame.style.setProperty('height',(Math.ceil(height)+border)+'px');
+          setOwned(frame, {'flex-shrink':'0','max-height':'none','height':(Math.ceil(height * wordUnits(frame,doc))+border)+'px'},'important');
         }
+      }
+      // WebKit can report the iframe in desktop CSS pixels and lay out its
+      // child in phone pixels. Transforms alone do not change either width.
+      function wordUnits(frame, doc) {
+        var viewport = doc.documentElement.clientWidth;
+        return viewport > 0 && frame.clientWidth > 0 ? frame.clientWidth / viewport : 1;
       }
       function wordHeight(doc) {
         var height = 0;
@@ -213,6 +239,8 @@ enum PreviewLayout {
         window.__musePreviewLayoutInstalled.root = document.documentElement;
         mutation.disconnect();
         requiredObservers = new Set();
+        wordHosts.forEach(release);
+        wordHosts.clear();
         window.clearTimeout(timer);
         // Only the parent of a readable preview activates an embedded document.
         if (window.top === window || embeddedPreview()) layout(document, embeddedPreview());

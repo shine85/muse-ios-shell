@@ -61,6 +61,54 @@ final class PreviewLayoutTests: XCTestCase {
 
     func testProductionScriptsFitWordContainerAndExposeLastSection() async throws {
         let html = "<!doctype html><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{margin:0}</style><button id=toolbar style='font-size:16px'>Word</button><div class=docx-container style='width:390px;height:760px;overflow:auto'><iframe id=word style='border:0;width:884px;height:248px'></iframe></div>"
+        try await withProductionViewer(html) { webView in
+            let word = "<style>html,body{margin:0}.docx-wrapper{padding:30px;display:flex;flex-direction:column;align-items:center}.docx{box-sizing:border-box;flex:none;width:816px;height:1056px;padding:96px;overflow:hidden}</style><div class=docx-wrapper><section class=docx><p>First paragraph</p><p id=last style='margin-top:700px'>Last paragraph</p></section></div>"
+            _ = try await webView.callAsyncJavaScript("const d=document.querySelector('#word').contentDocument;d.open();d.write(html);d.close();", arguments: ["html": word], in: nil, contentWorld: .page)
+            try await waitUntil(webView, expression: "(() => {const f=document.querySelector('#word'),p=f.contentDocument.querySelector('#last');return p && f.clientWidth===390 && f.clientHeight>=487 && p.getBoundingClientRect().bottom<f.contentWindow.innerHeight;})()")
+            let font = try await webView.evaluateJavaScript("getComputedStyle(document.querySelector('#toolbar')).fontSize") as? String
+            XCTAssertEqual(font, "16px")
+            XCTAssertEqual(AppVersion.version, Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        }
+    }
+
+    func testDirectWordTableAndEndAreVisibleThroughZoomedViewer() async throws {
+        let html = """
+        <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0}*{box-sizing:border-box}</style>
+        <iframe id=measure style="position:absolute;left:-9999px;width:600px;min-width:600px;height:646px;border:0"></iframe>
+        <div data-file-preview style="position:fixed;top:60px;width:100%;height:813px;overflow:hidden">
+          <button id=toolbar style="height:68px;font-size:16px">Word 示例</button>
+          <div id=reader style="margin:4px;width:calc(100% - 8px);height:730px;overflow:hidden">
+            <div id=slot style="zoom:0.481735;width:876px;height:499px;overflow:hidden">
+              <iframe id=word scrolling=no style="display:block;border:0;width:876px;min-width:876px;height:499px;max-height:499px"></iframe>
+            </div>
+          </div>
+        </div>
+        """
+        try await withProductionViewer(html) { webView in
+            let word = """
+            <!doctype html><style>html,body{margin:0}.docx-wrapper{padding:30px;display:flex;flex-direction:column;align-items:center}
+            .docx{box-sizing:border-box;flex:none;width:816px;height:1056px;padding:96px;overflow:hidden}</style>
+            <div class=docx-wrapper><section class=docx><p>Word 示例</p>
+            <table style="margin-top:360px"><tr><td id=table>三、示例表格</td></tr></table>
+            <p id=last style="margin-top:136px">四、结尾</p></section></div>
+            """
+            _ = try await webView.callAsyncJavaScript("const d=document.querySelector('#word').contentDocument;d.open();d.write(html);d.close();", arguments: ["html": word], in: nil, contentWorld: .page)
+            try await waitUntil(webView, expression: """
+                (() => {
+                  const f=document.querySelector('#word'),d=f.contentDocument,m=document.querySelector('#measure');
+                  const page=d.querySelector('section'),box=f.getBoundingClientRect();
+                  if(!page || Math.abs(page.getBoundingClientRect().width-362)>2 || m.clientWidth!==600) return false;
+                  return ['table','last'].every(id=>{
+                    const cell=d.getElementById(id),r=cell.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+                    return d.elementFromPoint(x,y)===cell && document.elementFromPoint(box.left+x,box.top+y)===f;
+                  });
+                })()
+                """)
+        }
+    }
+
+    private func withProductionViewer(_ html: String, check: (WKWebView) async throws -> Void) async throws {
         let server = try LoopbackHTTPServer { _ in
             (200, ["Content-Type": "text/html"], Data(html.utf8))
         }
@@ -83,12 +131,7 @@ final class PreviewLayoutTests: XCTestCase {
         XCTAssertEqual(webView.bounds.width, 430, accuracy: 1, "The production WebView needs a laid-out test host")
         XCTAssertEqual(webView.bounds.height, 873, accuracy: 1)
         try await waitUntil(webView, expression: "document.readyState==='complete' && !!document.querySelector('#word')")
-        let word = "<style>html,body{margin:0}.docx-wrapper{padding:30px;display:flex;flex-direction:column;align-items:center}.docx{box-sizing:border-box;flex:none;width:816px;height:1056px;padding:96px;overflow:hidden}</style><div class=docx-wrapper><section class=docx><p>First paragraph</p><p id=last style='margin-top:700px'>Last paragraph</p></section></div>"
-        _ = try await webView.callAsyncJavaScript("const d=document.querySelector('#word').contentDocument;d.open();d.write(html);d.close();", arguments: ["html": word], in: nil, contentWorld: .page)
-        try await waitUntil(webView, expression: "(() => {const f=document.querySelector('#word'),p=f.contentDocument.querySelector('#last');return p && f.clientWidth===390 && f.clientHeight>=487 && p.getBoundingClientRect().bottom<f.contentWindow.innerHeight;})()")
-        let font = try await webView.evaluateJavaScript("getComputedStyle(document.querySelector('#toolbar')).fontSize") as? String
-        XCTAssertEqual(font, "16px")
-        XCTAssertEqual(AppVersion.version, Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        try await check(webView)
     }
 
     private func waitUntil(_ webView: WKWebView, expression: String) async throws {

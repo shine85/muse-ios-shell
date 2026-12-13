@@ -167,6 +167,58 @@ test('Word container activates fitting with the shipped compatibility script',as
   assert.equal(await page.locator('#toolbar').evaluate(el=>getComputedStyle(el).fontSize),'16px');
 });
 
+// A zoomed desktop viewer uses a different coordinate system from the embedded
+// document. Check actual hit targets in both documents, not just CSS height.
+test('direct Word preview exposes table and end through a zoomed, clipped viewer',async page=>{
+  await page.setViewportSize({width:430,height:873});
+  await page.addInitScript({content:menuScript});
+  await install(page,`<iframe id=measure style="position:absolute;left:-9999px;width:600px;min-width:600px;height:646px;border:0"></iframe>
+    <div data-file-preview style="position:fixed;top:60px;width:100%;height:813px;overflow:hidden">
+      <button id=toolbar style="height:68px;font-size:16px">Word 示例</button>
+      <div id=reader style="margin:4px;width:calc(100% - 8px);height:730px;overflow:hidden">
+        <div id=slot style="zoom:0.481735;width:876px;height:499px;overflow:hidden">
+          <iframe id=word scrolling=no style="display:block;border:0;width:876px;min-width:876px;height:499px;max-height:499px"></iframe>
+        </div>
+      </div>
+    </div>`);
+  const html=wordHTML.replace('padding:30px 0','padding:30px').replace('margin-top:700px','margin-top:136px')
+    .replace('<p id=last','<table style="margin-top:360px"><tr><td id=table>三、示例表格</td></tr></table><p id=last').replace('Last paragraph','四、结尾');
+  await page.evaluate(markup=>{
+    const m=document.querySelector('#measure').contentDocument;
+    m.open();m.write('<section class=docx>measure</section>');m.close();
+    const d=document.querySelector('#word').contentDocument;
+    d.open();d.write(markup);d.close();
+  },html);
+  await eventually(page,()=>{
+    const f=document.querySelector('#word'),d=f.contentDocument,box=f.getBoundingClientRect();
+    return d.querySelector('#last') && d.documentElement.clientHeight>=528 && Math.abs(box.width-422)<2 &&
+      ['table','last'].every(id=>{
+        const cell=d.getElementById(id),r=cell.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+        return d.elementFromPoint(x,y)===cell && document.elementFromPoint(box.left+x,box.top+y)===f;
+      });
+  },'Word table or end is clipped by the real reading viewport');
+  const info=await page.evaluate(()=>{
+    const f=document.querySelector('#word'),m=document.querySelector('#measure'),p=f.contentDocument.querySelector('#paper');
+    return {width:p.getBoundingClientRect().width,height:f.getBoundingClientRect().height,measure:[m.clientWidth,m.clientHeight],toolbar:document.querySelector('#toolbar').getBoundingClientRect().height};
+  });
+  assert.ok(Math.abs(info.width-362)<2 && Math.abs(info.height-529)<2,JSON.stringify(info));
+  assert.deepEqual(info.measure,[600,646]);assert.equal(info.toolbar,68);
+  await page.evaluate(()=>{
+    const d=document.querySelector('#word').contentDocument,copy=d.querySelector('#paper').cloneNode(true);
+    copy.querySelector('#last').id='end2';d.querySelector('.docx-wrapper').appendChild(copy);
+  });
+  await eventually(page,()=>{
+    const f=document.querySelector('#word'),d=f.contentDocument;
+    if(d.documentElement.clientHeight<996)return false;
+    const p=d.querySelector('#end2'),r=p.getBoundingClientRect();
+    for(let a=f.parentElement;a && a!==document.body;a=a.parentElement){if(/auto|scroll/.test(getComputedStyle(a).overflowY))a.scrollTop=a.scrollHeight;}
+    const box=f.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
+    return d.elementFromPoint(x,y)===p && document.elementFromPoint(box.left+x,box.top+y)===f;
+  },'final page cannot be reached by scrolling the Word viewer');
+  await page.evaluate(()=>{const d=document.querySelector('#word').contentDocument;d.open();d.write('<p>ordinary</p>');d.close();});
+  await eventually(page,()=>{const slot=document.querySelector('#slot'),reader=document.querySelector('#reader');return getComputedStyle(slot).overflowY==='hidden' && parseFloat(getComputedStyle(slot).zoom)<0.49 && getComputedStyle(reader).overflowY==='hidden' && document.querySelector('#word').style.maxHeight==='499px';},'viewer retained Word layout after document changed');
+});
+
 test('Word frame flex ownership ends when its document becomes ordinary content',async page=>{
   await page.setViewportSize({width:430,height:873});
   await install(page,'<div data-file-preview style="width:430px"><div style="height:248px;display:flex;flex-direction:column;overflow:auto"><iframe id=word style="border:0;width:430px;height:248px;flex-shrink:0.6!important" srcdoc="'+wordHTML.replace(/&/g,'&amp;').replace(/"/g,'&quot;')+'"></iframe></div></div>');
