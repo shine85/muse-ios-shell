@@ -87,8 +87,8 @@ final class PreviewLayoutTests: XCTestCase {
         """
         try await withProductionViewer(html) { webView in
             let word = """
-            <!doctype html><style>html,body{margin:0}.docx-wrapper{padding:30px;display:flex;flex-direction:column;align-items:center}
-            .docx{box-sizing:border-box;flex:none;width:816px;height:1056px;padding:96px;overflow:hidden}</style>
+            <!doctype html><style>html,body{margin:0}.docx-wrapper{padding:30px 30px 0;display:flex;flex-direction:column;align-items:center}
+            .docx{box-sizing:border-box;flex:none;margin-bottom:30px;width:816px;height:1056px;padding:96px;overflow:hidden}</style>
             <div class=docx-wrapper><section class=docx><p>Word 示例</p>
             <table style="margin-top:360px"><tr><td id=table>三、示例表格</td></tr></table>
             <p id=last style="margin-top:136px">四、结尾</p></section></div>
@@ -98,13 +98,49 @@ final class PreviewLayoutTests: XCTestCase {
                 (() => {
                   const f=document.querySelector('#word'),d=f.contentDocument,m=document.querySelector('#measure');
                   const page=d.querySelector('section'),box=f.getBoundingClientRect();
-                  if(!page || Math.abs(page.getBoundingClientRect().width-362)>2 || m.clientWidth!==600) return false;
+                  if(!page || m.clientWidth!==600 || Math.abs(box.width-422)>2) return false;
+                  const scale=box.width/f.contentWindow.innerWidth, paper=page.getBoundingClientRect();
+                  const width=paper.width*scale, bottom=page.parentElement.getBoundingClientRect().bottom;
+                  if(width<390 || width>423 || Math.abs(bottom*scale-box.height)>2 || (bottom-paper.bottom)*scale<12) return false;
                   return ['table','last'].every(id=>{
                     const cell=d.getElementById(id),r=cell.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
-                    return d.elementFromPoint(x,y)===cell && document.elementFromPoint(box.left+x,box.top+y)===f;
+                    return d.elementFromPoint(x,y)===cell && document.elementFromPoint(box.left+x*scale,box.top+y*scale)===f;
                   });
                 })()
                 """)
+        }
+    }
+
+    func testWordPageMarginAndReadingPositionSurviveRelayout() async throws {
+        let html = """
+        <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0}</style>
+        <div id=reader data-file-preview style="width:422px;height:730px;overflow:hidden">
+          <iframe id=word scrolling=no style="display:block;border:0;width:422px;height:498px"></iframe>
+        </div>
+        """
+        try await withProductionViewer(html) { webView in
+            let word = """
+            <!doctype html><style>html,body{margin:0}.docx-wrapper{padding:30px 30px 0;display:flex;flex-direction:column;align-items:center}
+            .docx{flex:none;width:816px;height:1056px;margin-bottom:30px}</style>
+            <div class=docx-wrapper><section class=docx>第一页</section><section class=docx>第二页</section></div>
+            """
+            _ = try await webView.callAsyncJavaScript("const d=document.querySelector('#word').contentDocument;d.open();d.write(html);d.close();", arguments: ["html": word], in: nil, contentWorld: .page)
+            try await waitUntil(webView, expression: """
+                (() => {
+                  const f=document.querySelector('#word'),d=f.contentDocument,p=d.querySelector('section:last-child');
+                  if(!p || Math.abs(p.getBoundingClientRect().width-406)>1) return false;
+                  const gap=f.contentWindow.innerHeight-p.getBoundingClientRect().bottom;
+                  return gap>=29 && gap<=32 && f.clientHeight>1100;
+                })()
+                """)
+            let retained = try await webView.callAsyncJavaScript("""
+                const reader=document.querySelector('#reader');reader.scrollTop=reader.scrollHeight;
+                const top=reader.scrollTop;window.dispatchEvent(new Event('resize'));
+                await new Promise(resolve=>setTimeout(resolve,180));
+                return top>0 && Math.abs(reader.scrollTop-top)<2;
+                """, arguments: [:], in: nil, contentWorld: .page) as? Bool
+            XCTAssertEqual(retained, true)
         }
     }
 

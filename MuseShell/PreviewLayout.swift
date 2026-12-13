@@ -6,7 +6,7 @@ enum PreviewLayout {
     (function installPreview(window, embedded, onLayout) {
       var document = window.document;
       var previous = window.__musePreviewLayoutInstalled;
-      if (previous && previous.root === document.documentElement) { previous.refresh(embedded,onLayout); return; }
+      if (previous && previous.root === document.documentElement) { return previous.refresh(embedded,onLayout); }
       if (previous) previous.dispose();
       var rootSelector = '[data-file-preview],[data-preview],[data-testid*="preview"],[data-testid*="artifact"],[class*="preview"],[class*="viewer"],[class*="artifact"],[class*="docx-container"],.docx-wrapper';
       var pageSelector = '[data-fixed-page],.docx-wrapper>section.docx,.docx-wrapper>.docx,[data-page-number][data-page-width]';
@@ -24,7 +24,7 @@ enum PreviewLayout {
       var resize = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(schedule) : null;
       window.__musePreviewLayoutInstalled = {
         root:document.documentElement,
-        refresh:function (context, callback) { embeddedContext = embeddedContext || !!context; onLayout = callback || onLayout; run(); },
+        refresh:function (context, callback) { embeddedContext = embeddedContext || !!context; onLayout = callback || onLayout; return run(); },
         dispose:function () {
           window.clearTimeout(timer);
           mutation.disconnect();
@@ -98,6 +98,27 @@ enum PreviewLayout {
         }
         return false;
       }
+      // A zoomed WebKit iframe may paint in innerWidth units while laying out
+      // its root at a smaller clientWidth. Fit the paper only once, in paint units.
+      function fitWordWrapper(wrapper, root) {
+        if (!wrapper.querySelector(':scope > .docx') || viewerOwnsScale(wrapper,root)) return;
+        var style = window.getComputedStyle(wrapper);
+        var values = {};
+        if (window.innerWidth > document.documentElement.clientWidth + 1 && window.frameElement &&
+            Math.abs(window.frameElement.clientWidth - window.innerWidth) <= 1) {
+          values['min-width'] = window.innerWidth + 'px';
+          values['box-sizing'] = 'border-box';
+        }
+        // Reclaim decorative gutters on narrow screens, never the paper's own margins.
+        if (window.innerWidth <= 600) {
+          if (parseFloat(style.paddingLeft) > 8) values['padding-left'] = '8px';
+          if (parseFloat(style.paddingRight) > 8) values['padding-right'] = '8px';
+        }
+        if (Object.keys(values).length) {
+          setOwned(wrapper,values,'important');
+          wordHosts.add(wrapper);
+        }
+      }
       function fitPage(page, root) {
         release(page);
         if (viewerOwnsScale(page, root)) return;
@@ -108,14 +129,16 @@ enum PreviewLayout {
         if (!(width > 0 && naturalWidth > width + 1 && naturalHeight > 0)) return;
         var scale = width / naturalWidth;
         var style = page.ownerDocument.defaultView.getComputedStyle(page);
+        var gap = parseFloat(style.marginBottom) || 0;
         setOwned(page, {
           'transform':'scale(' + scale + ')',
           'transform-origin':'0 0',
           'align-self':'flex-start',
           'justify-self':'start',
           'margin-left':'0px',
-          'margin-bottom':((parseFloat(style.marginBottom) || 0) - naturalHeight * (1-scale)) + 'px'
+          'margin-bottom':(gap - naturalHeight * (1-scale)) + 'px'
         });
+        owned.get(page)['margin-bottom'].gap = gap;
         watch(parent);
       }
       // A zoomed desktop slot can clip the document even when its paper fits.
@@ -174,15 +197,15 @@ enum PreviewLayout {
         // document.open/write replaces DOM and listeners while retaining Window globals.
         // Reinstall against the current root instead of trusting the old installed marker.
         if (!doc || !doc.body || !previewDocument) return;
-        installPreview(frame.contentWindow, true, schedule);
+        var height = installPreview(frame.contentWindow, true, schedule);
         if (!word) return;
-        var height = wordHeight(doc);
         var frameStyle = frame.ownerDocument.defaultView.getComputedStyle(frame);
         var border = (parseFloat(frameStyle.borderTopWidth) || 0) + (parseFloat(frameStyle.borderBottomWidth) || 0);
-        if (height > 0) {
+        var paintWidth = doc.defaultView.innerWidth;
+        if (height > 0 && frame.clientWidth > 0 && paintWidth > 0) {
           // A column flex viewer must not shrink the readable document back to
           // its old slot height after the paper has been measured.
-          setOwned(frame, {'flex-shrink':'0','max-height':'none','height':(Math.ceil(height * wordUnits(frame,doc))+border)+'px'},'important');
+          setOwned(frame, {'flex-shrink':'0','max-height':'none','height':(Math.ceil(height * frame.clientWidth / paintWidth)+border)+'px'},'important');
         }
       }
       // WebKit can report the iframe in desktop CSS pixels and lay out its
@@ -200,7 +223,11 @@ enum PreviewLayout {
           // Measure paper flow, not a wrapper min-height tied to the frame viewport.
           Array.prototype.forEach.call(wrapper.children,function (page) {
             if (!page.matches('section.docx,.docx') || !page.getClientRects().length) return;
-            bottom = Math.max(bottom,page.getBoundingClientRect().bottom - wrapperRect.top);
+            var rect = page.getBoundingClientRect();
+            // Use the page gap before fitPage's negative height compensation.
+            var entry = owned.get(page);
+            var margin = entry ? entry['margin-bottom'].gap : parseFloat(doc.defaultView.getComputedStyle(page).marginBottom) || 0;
+            bottom = Math.max(bottom,rect.bottom - wrapperRect.top + Math.max(0,margin));
           });
           if (!bottom) bottom = wrapperRect.height;
           height = Math.max(height, wrapperRect.top + doc.defaultView.scrollY + bottom + (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0));
@@ -227,6 +254,7 @@ enum PreviewLayout {
           if (!root.getClientRects().length) return;
           root.classList.add(embedded ? 'muse-shell-document' : 'muse-shell-preview');
           watch(root); watch(root.parentElement);
+          if (embedded) Array.prototype.forEach.call(root.querySelectorAll('.docx-wrapper'),function (wrapper) { fitWordWrapper(wrapper,root); });
           var pages = Array.prototype.slice.call(root.querySelectorAll(pageSelector));
           pages.filter(function (page) { return !pages.some(function (other) { return other !== page && other.contains(page); }); }).forEach(function (page) { fitPage(page,root); });
           Array.prototype.forEach.call(root.querySelectorAll('iframe,embed,object'),function (frame) { fitFrame(frame,root); });
@@ -235,29 +263,40 @@ enum PreviewLayout {
       function run() {
         pending = false;
         var state = window.__musePreviewLayoutInstalled;
-        if (state.root && state.root !== document.documentElement) { installPreview(window,embeddedContext,onLayout); return; }
+        if (state.root && state.root !== document.documentElement) { return installPreview(window,embeddedContext,onLayout); }
         window.__musePreviewLayoutInstalled.root = document.documentElement;
         mutation.disconnect();
         requiredObservers = new Set();
+        // Releasing a frame's temporary height can clamp its scroller to zero
+        // before the new page dimensions have been applied.
+        var positions = new Map();
+        wordHosts.forEach(function (host) {
+          if (host.scrollTop) positions.set(host,host.scrollTop);
+        });
         wordHosts.forEach(release);
         wordHosts.clear();
         window.clearTimeout(timer);
         // Only the parent of a readable preview activates an embedded document.
         if (window.top === window || embeddedPreview()) layout(document, embeddedPreview());
+        positions.forEach(function (top,host) {
+          if (wordHosts.has(host) && host.scrollTop !== top) host.scrollTop = top;
+        });
         observed.forEach(function (element) {
           if (requiredObservers.has(element)) return;
           resize.unobserve(element);
           observed.delete(element);
         });
         if (document.documentElement) mutation.observe(document.documentElement,{subtree:true,childList:true,attributes:true,attributeFilter:['class','style','width','height','src','srcdoc','hidden','open']});
-        var size = window.innerWidth + ':' + wordHeight(document);
+        var height = wordHeight(document);
+        var size = window.innerWidth + ':' + height;
         if (onLayout && size !== lastSize) { lastSize = size; onLayout(); }
+        return height;
       }
       document.addEventListener('load',schedule,true);
       window.addEventListener('resize',schedule);
       window.addEventListener('orientationchange',schedule);
       if (window.visualViewport) window.visualViewport.addEventListener('resize',schedule);
-      run();
+      return run();
     })(window, false);
     """#
 }

@@ -167,22 +167,45 @@ test('Word container activates fitting with the shipped compatibility script',as
   assert.equal(await page.locator('#toolbar').evaluate(el=>getComputedStyle(el).fontSize),'16px');
 });
 
-// A zoomed desktop viewer uses a different coordinate system from the embedded
-// document. Check actual hit targets in both documents, not just CSS height.
-test('direct Word preview exposes table and end through a zoomed, clipped viewer',async page=>{
+// WebKit can report fitted DOM boxes but paint a second, smaller scale.
+// Decode the screenshot in a canvas so the test needs no PNG dependency.
+async function paintedWord(page) {
+  const png=await page.screenshot();
+  return page.evaluate(async data=>{
+    const image=new Image(); image.src='data:image/png;base64,'+data; await image.decode();
+    const canvas=document.createElement('canvas'); canvas.width=image.width; canvas.height=image.height;
+    const ctx=canvas.getContext('2d'); ctx.drawImage(image,0,0);
+    const pixels=ctx.getImageData(0,0,image.width,image.height).data;
+    const colors={gray:0xaaaaaa,paper:0xffeeee,table:0x00ffff,end:0x00ff00};
+    const boxes={};
+    for(const [key,color] of Object.entries(colors)) {
+      let left=image.width,right=-1,top=image.height,bottom=-1;
+      for(let i=0;i<pixels.length;i+=4) {
+        if(((pixels[i]<<16)|(pixels[i+1]<<8)|pixels[i+2])!==color) continue;
+        const x=(i/4)%image.width,y=Math.floor(i/4/image.width);
+        left=Math.min(left,x);right=Math.max(right,x);top=Math.min(top,y);bottom=Math.max(bottom,y);
+      }
+      boxes[key]={left,right,top,bottom,width:right-left+1};
+    }
+    return boxes;
+  },png.toString('base64'));
+}
+
+for(const zoomed of [false,true]) test('direct Word paints full paper, table and final margin '+(zoomed?'with desktop zoom':'at phone width'),async page=>{
   await page.setViewportSize({width:430,height:873});
   await page.addInitScript({content:menuScript});
   await install(page,`<iframe id=measure style="position:absolute;left:-9999px;width:600px;min-width:600px;height:646px;border:0"></iframe>
     <div data-file-preview style="position:fixed;top:60px;width:100%;height:813px;overflow:hidden">
       <button id=toolbar style="height:68px;font-size:16px">Word 示例</button>
       <div id=reader style="margin:4px;width:calc(100% - 8px);height:730px;overflow:hidden">
-        <div id=slot style="zoom:0.481735;width:876px;height:499px;overflow:hidden">
-          <iframe id=word scrolling=no style="display:block;border:0;width:876px;min-width:876px;height:499px;max-height:499px"></iframe>
+        <div id=slot style="${zoomed?'zoom:0.481735;width:876px;height:499px;':'width:100%;height:730px;'}overflow:hidden">
+          <iframe id=word scrolling=no style="display:block;border:0;width:876px;${zoomed?'min-width:876px;':''}height:499px;max-height:499px"></iframe>
         </div>
       </div>
     </div>`);
-  const html=wordHTML.replace('padding:30px 0','padding:30px').replace('margin-top:700px','margin-top:136px')
-    .replace('<p id=last','<table style="margin-top:360px"><tr><td id=table>三、示例表格</td></tr></table><p id=last').replace('Last paragraph','四、结尾');
+  const html=wordHTML.replace('padding:30px 0','padding:30px 30px 0;background:#aaa').replace('flex:none','flex:none;background:#fee;margin-bottom:30px')
+    .replace('margin-top:700px','margin-top:136px;background:lime')
+    .replace('<p id=last','<table style="margin-top:360px;background:cyan"><tr><td id=table>三、示例表格</td></tr></table><p id=last').replace('Last paragraph','四、结尾');
   await page.evaluate(markup=>{
     const m=document.querySelector('#measure').contentDocument;
     m.open();m.write('<section class=docx>measure</section>');m.close();
@@ -190,33 +213,42 @@ test('direct Word preview exposes table and end through a zoomed, clipped viewer
     d.open();d.write(markup);d.close();
   },html);
   await eventually(page,()=>{
-    const f=document.querySelector('#word'),d=f.contentDocument,box=f.getBoundingClientRect();
-    return d.querySelector('#last') && d.documentElement.clientHeight>=528 && Math.abs(box.width-422)<2 &&
-      ['table','last'].every(id=>{
-        const cell=d.getElementById(id),r=cell.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
-        return d.elementFromPoint(x,y)===cell && document.elementFromPoint(box.left+x,box.top+y)===f;
-      });
-  },'Word table or end is clipped by the real reading viewport');
+    const f=document.querySelector('#word'),d=f.contentDocument;
+    return d.querySelector('#last') && f.getBoundingClientRect().height>490 && d.querySelector('.muse-shell-document');
+  },'Word did not lay out');
+  const pixels=await paintedWord(page);
+  assert.ok(pixels.gray.width>=420 && pixels.paper.width>=390 && pixels.paper.right<=425 && pixels.paper.left>=4 &&
+    pixels.gray.bottom-pixels.paper.bottom>=12 && pixels.table.width>30 && pixels.end.width>30 &&
+    pixels.end.top>pixels.table.bottom && pixels.end.bottom<pixels.paper.bottom,JSON.stringify(pixels));
   const info=await page.evaluate(()=>{
-    const f=document.querySelector('#word'),m=document.querySelector('#measure'),p=f.contentDocument.querySelector('#paper');
-    return {width:p.getBoundingClientRect().width,height:f.getBoundingClientRect().height,measure:[m.clientWidth,m.clientHeight],toolbar:document.querySelector('#toolbar').getBoundingClientRect().height};
+    const f=document.querySelector('#word'),m=document.querySelector('#measure'),d=f.contentDocument;
+    return {height:f.contentWindow.innerHeight,wrapper:d.querySelector('.docx-wrapper').getBoundingClientRect().bottom,
+      measure:[m.clientWidth,m.clientHeight],toolbar:document.querySelector('#toolbar').getBoundingClientRect().height};
   });
-  assert.ok(Math.abs(info.width-362)<2 && Math.abs(info.height-529)<2,JSON.stringify(info));
+  assert.ok(Math.abs(info.height-info.wrapper)<3,JSON.stringify(info));
   assert.deepEqual(info.measure,[600,646]);assert.equal(info.toolbar,68);
-  await page.evaluate(()=>{
-    const d=document.querySelector('#word').contentDocument,copy=d.querySelector('#paper').cloneNode(true);
-    copy.querySelector('#last').id='end2';d.querySelector('.docx-wrapper').appendChild(copy);
-  });
+  await page.evaluate(markup=>{
+    const d=document.querySelector('#word').contentDocument;
+    const next=new DOMParser().parseFromString(markup,'text/html').querySelector('#paper');
+    next.id='paper2';next.querySelector('#last').id='end2';next.querySelector('#table').id='table2';
+    d.querySelector('#last').style.background='transparent';
+    d.querySelector('.docx-wrapper').appendChild(next);
+  },html);
   await eventually(page,()=>{
     const f=document.querySelector('#word'),d=f.contentDocument;
-    if(d.documentElement.clientHeight<996)return false;
-    const p=d.querySelector('#end2'),r=p.getBoundingClientRect();
-    for(let a=f.parentElement;a && a!==document.body;a=a.parentElement){if(/auto|scroll/.test(getComputedStyle(a).overflowY))a.scrollTop=a.scrollHeight;}
-    const box=f.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
-    return d.elementFromPoint(x,y)===p && document.elementFromPoint(box.left+x,box.top+y)===f;
-  },'final page cannot be reached by scrolling the Word viewer');
+    if(f.getBoundingClientRect().height<1000)return false;
+    const reader=document.querySelector('#reader'),slot=document.querySelector('#slot');
+    slot.scrollTop=slot.scrollHeight;reader.scrollTop=reader.scrollHeight;
+    return (reader.scrollTop>0 || slot.scrollTop>0) && Math.abs(f.contentWindow.innerHeight-d.querySelector('.docx-wrapper').getBoundingClientRect().bottom)<3;
+  },'last page cannot be reached by scrolling');
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))));
+  await page.evaluate(()=>window.dispatchEvent(new Event('resize')));
+  await page.waitForTimeout(180);
+  const second=await paintedWord(page);
+  assert.ok(second.end.width>30 && second.end.top>second.table.bottom && second.gray.bottom-second.paper.bottom>=12,JSON.stringify(second));
   await page.evaluate(()=>{const d=document.querySelector('#word').contentDocument;d.open();d.write('<p>ordinary</p>');d.close();});
-  await eventually(page,()=>{const slot=document.querySelector('#slot'),reader=document.querySelector('#reader');return getComputedStyle(slot).overflowY==='hidden' && parseFloat(getComputedStyle(slot).zoom)<0.49 && getComputedStyle(reader).overflowY==='hidden' && document.querySelector('#word').style.maxHeight==='499px';},'viewer retained Word layout after document changed');
+  await eventually(page,()=>{const slot=document.querySelector('#slot'),reader=document.querySelector('#reader');return getComputedStyle(slot).overflowY==='hidden' && getComputedStyle(reader).overflowY==='hidden' && document.querySelector('#word').style.maxHeight==='499px';},'viewer retained Word layout after document changed');
+  assert.equal(await page.locator('#slot').evaluate(el=>parseFloat(getComputedStyle(el).zoom)<0.49),zoomed);
 });
 
 test('Word frame flex ownership ends when its document becomes ordinary content',async page=>{
