@@ -191,14 +191,15 @@ async function paintedWord(page) {
   },png.toString('base64'));
 }
 
-for(const zoomed of [false,true]) test('direct Word paints full paper, table and final margin '+(zoomed?'with desktop zoom':'at phone width'),async page=>{
+for(const zoomed of [false,true]) for(const overflow of ['hidden','auto','scroll']) test(
+  'direct Word paints full paper, table and final margin '+(zoomed?'with desktop zoom':'at phone width')+' (overflow: '+overflow+')',async page=>{
   await page.setViewportSize({width:430,height:873});
   await page.addInitScript({content:menuScript});
   await install(page,`<iframe id=measure style="position:absolute;left:-9999px;width:600px;min-width:600px;height:646px;border:0"></iframe>
     <div data-file-preview style="position:fixed;top:60px;width:100%;height:813px;overflow:hidden">
       <button id=toolbar style="height:68px;font-size:16px">Word 示例</button>
-      <div id=reader style="margin:4px;width:calc(100% - 8px);height:730px;overflow:hidden">
-        <div id=slot style="${zoomed?'zoom:0.481735;width:876px;height:499px;':'width:100%;height:730px;'}overflow:hidden">
+      <div id=reader style="margin:4px;width:calc(100% - 8px);height:730px;overflow:${overflow}">
+        <div id=slot style="${zoomed?'zoom:0.481735;width:876px;height:499px;':'width:100%;height:730px;'}overflow:${overflow}">
           <iframe id=word scrolling=no style="display:block;border:0;width:876px;${zoomed?'min-width:876px;':''}height:499px;max-height:499px"></iframe>
         </div>
       </div>
@@ -247,7 +248,9 @@ for(const zoomed of [false,true]) test('direct Word paints full paper, table and
   const second=await paintedWord(page);
   assert.ok(second.end.width>30 && second.end.top>second.table.bottom && second.gray.bottom-second.paper.bottom>=12,JSON.stringify(second));
   await page.evaluate(()=>{const d=document.querySelector('#word').contentDocument;d.open();d.write('<p>ordinary</p>');d.close();});
-  await eventually(page,()=>{const slot=document.querySelector('#slot'),reader=document.querySelector('#reader');return getComputedStyle(slot).overflowY==='hidden' && getComputedStyle(reader).overflowY==='hidden' && document.querySelector('#word').style.maxHeight==='499px';},'viewer retained Word layout after document changed');
+  await eventually(page,()=>document.querySelector('#word').style.maxHeight==='499px','viewer retained Word layout after document changed');
+  assert.deepEqual(await page.evaluate(()=>['#slot','#reader'].map(id=>getComputedStyle(document.querySelector(id)).overflowY)),[overflow,overflow]);
+
   assert.equal(await page.locator('#slot').evaluate(el=>parseFloat(getComputedStyle(el).zoom)<0.49),zoomed);
 });
 

@@ -18,6 +18,7 @@ enum PreviewLayout {
       var owned = new WeakMap();
       var ratios = new WeakMap();
       var wordHosts = new Set();
+      var wordScrollers = new Set();
       var observed = new Set();
       var requiredObservers;
       var mutation = new window.MutationObserver(schedule);
@@ -150,6 +151,8 @@ enum PreviewLayout {
           var zoom = parseFloat(style.zoom) || 1;
           var slot = el !== root && el.childElementCount === 1 && zoom < 0.999;
           var clipped = style.overflowY === 'hidden' || style.overflowY === 'clip';
+          // Readers that already scroll need position tracking without owning their styles.
+          if (slot || clipped || style.overflowY === 'auto' || style.overflowY === 'scroll') wordScrollers.add(el);
           if (slot || clipped) {
             var values = slot ? {'height':'auto','max-height':'none','flex-shrink':'0'} : {};
             if (clipped) values['overflow-y'] = 'auto';
@@ -270,16 +273,17 @@ enum PreviewLayout {
         // Releasing a frame's temporary height can clamp its scroller to zero
         // before the new page dimensions have been applied.
         var positions = new Map();
-        wordHosts.forEach(function (host) {
+        wordScrollers.forEach(function (host) {
           if (host.scrollTop) positions.set(host,host.scrollTop);
         });
+        wordScrollers.clear();
         wordHosts.forEach(release);
         wordHosts.clear();
         window.clearTimeout(timer);
         // Only the parent of a readable preview activates an embedded document.
         if (window.top === window || embeddedPreview()) layout(document, embeddedPreview());
         positions.forEach(function (top,host) {
-          if (wordHosts.has(host) && host.scrollTop !== top) host.scrollTop = top;
+          if (wordScrollers.has(host) && host.scrollTop !== top) host.scrollTop = top;
         });
         observed.forEach(function (element) {
           if (requiredObservers.has(element)) return;
