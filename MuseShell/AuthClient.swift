@@ -20,7 +20,6 @@ final class AuthClient {
     private var flowState: String?
 
     private let baseURL = URL(string: "https://muse.ai")!
-    private let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
 
     private let webCookieStore: WKHTTPCookieStore
     private let diagnostics: AuthDiagnostics?
@@ -260,7 +259,6 @@ final class AuthClient {
     @discardableResult
     private func get(_ url: URL) async throws -> (Data, HTTPURLResponse) {
         var request = URLRequest(url: url)
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", forHTTPHeaderField: "Accept")
         request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         request.setValue("1", forHTTPHeaderField: "Upgrade-Insecure-Requests")
@@ -275,7 +273,6 @@ final class AuthClient {
         var request = URLRequest(url: baseURL.appendingPathComponent(path))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json, text/plain, */*", forHTTPHeaderField: "Accept")
         request.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
         request.setValue("https://muse.ai", forHTTPHeaderField: "Origin")

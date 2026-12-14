@@ -72,10 +72,23 @@ struct LegacyWebKitAuthBridgeTests {
                 return String(describing: type(of: value))
             }
             print("OBSERVED: Darwin real duplicate Set-Cookie field types: \(fieldTypes.joined(separator: ","))")
+            let browserStart = server.received.count
             let driver = Driver(origin: fixtureOrigin)
             try await driver.load()
+            let pageUserAgent = try await driver.run("return navigator.userAgent;") as? String
+            try check(pageUserAgent?.isEmpty == false, "Default WKWebView must expose its generated page user agent")
             let earlyStatus = try await driver.run("return await window.earlyRequest;") as? Int
             try check(earlyStatus == 200, "A real inline document request must survive the actual WK navigation lifecycle")
+            #if !LEGACY_VM_WAKE_ROUTES
+            let initialRequests = server.received.dropFirst(browserStart)
+            let navigation = initialRequests.first { $0.url?.path == "/login" }
+            let earlyRequests = initialRequests.filter { $0.httpMethod == "POST" && $0.url?.path == "/api/auth/check" }
+            try check(navigation?.value(forHTTPHeaderField: "User-Agent") == pageUserAgent, "Navigation and page UA must agree")
+            try check(earlyRequests.count == 1 && earlyRequests[0].value(forHTTPHeaderField: "User-Agent") == pageUserAgent,
+                      "The first inline POST must already use the runtime UA")
+            // The page world cannot select the native request UA, even if it changes its navigator.
+            _ = try await driver.run("Object.defineProperty(navigator, 'userAgent', {value:'fixture-page-only', configurable:true}); return true;")
+            #endif
             let wake = try await driver.run("""
                 const body = '{"fixture":"字节+/=","attempt":1}';
                 const response = await fetch('/api/hatch/vm/wake',{method:'POST',headers:{'Content-Type':'application/json'},body});
@@ -84,7 +97,9 @@ struct LegacyWebKitAuthBridgeTests {
                 """) as? [String: Any]
             let wakeRequests = server.received.filter { $0.httpMethod == "POST" && $0.url?.path == "/api/hatch/vm/wake" }
             try check(wakeRequests.count == 1, "The page must send exactly one wake request")
-            let usedNativeWakeTransport = wakeRequests[0].value(forHTTPHeaderField: "User-Agent") == "fixture-agent"
+            let usedNativeWakeTransport = driver.diagnostics.events.contains {
+                $0["event"] as? String == "auth_bridge" && $0["stage"] as? String == "vm-wake" && $0["result"] as? String == "finished"
+            }
             #if LEGACY_VM_WAKE_ROUTES
             // Modern WebKit supplies metadata itself, so HTTP 403 cannot identify the old route gap.
             // Observe the actual transport instead; the separate JS fixture covers missing headers.
@@ -92,6 +107,8 @@ struct LegacyWebKitAuthBridgeTests {
                 FileHandle.standardError.write(Data("FAIL[EXPECTED_VM_WAKE_BRIDGE_GAP]: previous exact route set leaves the real WK wake POST outside native transport (exit 42)\n".utf8)); exit(42)
             }
             #endif
+            try check(wakeRequests[0].value(forHTTPHeaderField: "User-Agent") == pageUserAgent,
+                      "A page-world navigator change must not replace WebKit's isolated UA")
             try check(usedNativeWakeTransport, "Actual WK wake request must use the native compatibility transport")
             try check(wake?["status"] as? Int == 200 && wake?["preserved"] as? Bool == true, "Actual WK wake request must receive metadata and preserve its bytes")
             let tokenFailure = try await driver.run("""
@@ -129,6 +146,9 @@ struct LegacyWebKitAuthBridgeTests {
                 return 'passed';
                 """) as? String
             try check(result == "passed", "Actual WK/native bridge failed: \(result ?? "missing result")")
+            let restartRequests = server.received.dropFirst(browserStart).filter { $0.httpMethod == "POST" && $0.url?.path == "/api/auth/native/restart" }
+            try check(restartRequests.count == 2 && restartRequests.allSatisfy { $0.value(forHTTPHeaderField: "User-Agent") == pageUserAgent },
+                      "Both bridged restart POSTs must use WebKit's runtime UA")
             try await Task.sleep(nanoseconds: 50_000_000)
             try check(driver.diagnostics.events.contains { $0["event"] as? String == "page_auth" && $0["stage"] as? String == "restart" && $0["status"] as? Int == 201 }, "Actual production script order must retain bridged restart page diagnostics")
             try check(driver.diagnostics.events.contains { $0["event"] as? String == "auth_bridge" && $0["stage"] as? String == "hatch-token" && $0["status"] as? Int == 403 && $0["result"] as? String == "finished" && $0["elapsedMs"] != nil }, "Native token HTTP failure and completion duration must be observed")
@@ -177,6 +197,17 @@ struct LegacyWebKitAuthBridgeTests {
             try check(recovered == 200, "Failed provisional navigation must not permanently disable the surviving document")
             let cookies = await driver.browser.configuration.websiteDataStore.httpCookieStore.allCookies()
             try check(!cookies.contains { $0.name == "fixture_cancel" }, "Cancelled previous-document response must not write cookies")
+            #if !LEGACY_VM_WAKE_ROUTES
+            let beforeFailure = server.received.count
+            _ = try await driver.browser.callAsyncJavaScript(
+                "Object.defineProperty(navigator, 'userAgent', {value:'', configurable:true}); return true;",
+                arguments: [:], in: nil, contentWorld: .defaultClient)
+            let unavailable = try await driver.run("try { await fetch('/api/auth/check',{method:'POST',body:'{}'}); return false; } catch (_) { return true; }") as? Bool
+            try check(unavailable == true && server.received.count == beforeFailure,
+                      "Missing isolated UA must fail before sending, without fallback or retry")
+            try check(driver.diagnostics.events.contains { $0["reason"] as? String == "user-agent" },
+                      "UA lookup failure must have a bounded diagnostic reason")
+            #endif
             let summary = try await driver.run("return " + AuthDiagnostics.pageSummaryScript) as? String
             let export = driver.diagnostics.export(pageSummary: summary, url: fixtureOrigin, build: "1")
             try check(!export.contains("PRIVATE_CANARY") && !export.contains("fixture_auth") && !export.contains("fixture-only"), "Real WK/native diagnostic export must not include request, Cookie, body or socket URL secrets")
@@ -198,7 +229,11 @@ private final class Driver: NSObject, WKNavigationDelegate, WKScriptMessageHandl
     let origin: URL
     init(origin: URL) {
         self.origin = origin
+        #if LEGACY_VM_WAKE_ROUTES
         bridge = LegacyWebKitAuthBridge(userAgent: "fixture-agent", diagnostics: diagnostics)
+        #else
+        bridge = LegacyWebKitAuthBridge(diagnostics: diagnostics)
+        #endif
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.addUserScript(WKUserScript(source: LegacyWebKitAuthBridge.pageScript(origin: origin), injectionTime: .atDocumentStart, forMainFrameOnly: true))

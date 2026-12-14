@@ -1190,10 +1190,9 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(shimScript)
 
         let webView = WKWebView(frame: .zero, configuration: config)
-        // Present as Mobile Safari so web login flows don't treat the shell as an unsupported webview.
-        webView.customUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+        // Keep WebKit's generated User-Agent; do not claim a different Safari or iOS version.
         if LegacyWebKitAuthBridge.isNeeded {
-            let bridge = LegacyWebKitAuthBridge(userAgent: webView.customUserAgent!, diagnostics: model.authDiagnostics)
+            let bridge = LegacyWebKitAuthBridge(diagnostics: model.authDiagnostics)
             bridge.attach(to: webView)
             config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: LegacyWebKitAuthBridge.handlerName)
             config.userContentController.addUserScript(WKUserScript(source: LegacyWebKitAuthBridge.pageScript(origin: LegacyWebKitAuthBridge.origin), injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -1612,7 +1611,6 @@ struct WebView: UIViewRepresentable {
             guard navigationAction.targetFrame == nil else { return nil }
 
             let popup = WKWebView(frame: .zero, configuration: configuration)
-            popup.customUserAgent = webView.customUserAgent
             popup.navigationDelegate = self
             popup.uiDelegate = self
             popup.allowsBackForwardNavigationGestures = true

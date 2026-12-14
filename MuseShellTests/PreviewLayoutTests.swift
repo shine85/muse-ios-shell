@@ -208,6 +208,11 @@ final class PreviewLayoutTests: XCTestCase {
         XCTAssertEqual(webView.bounds.width, 430, accuracy: 1, "The production WebView needs a laid-out test host")
         XCTAssertEqual(webView.bounds.height, 873, accuracy: 1)
         try await waitUntil(webView, expression: "document.readyState==='complete' && !!document.querySelector('#word')")
+        XCTAssertNil(webView.customUserAgent, "The production WebView must leave the user agent to WebKit")
+        let pageUA = try await webView.evaluateJavaScript("navigator.userAgent") as? String
+        let navigation = try XCTUnwrap(server.received.first { $0.url == server.url })
+        XCTAssertFalse(try XCTUnwrap(pageUA).isEmpty)
+        XCTAssertEqual(navigation.value(forHTTPHeaderField: "User-Agent"), pageUA)
         try await check(webView)
     }
 

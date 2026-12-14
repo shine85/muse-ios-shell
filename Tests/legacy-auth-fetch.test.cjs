@@ -23,6 +23,7 @@ async function main() {
   const context = { Request, Response, Headers, URL, AbortController, DOMException, Uint8Array, btoa, atob, setTimeout, clearTimeout, location: new URL(origin + '/'), fetch,
     webkit: { messageHandlers: { shellAuthFetch: { postMessage: async message => {
       if (message.action === 'cancel') { tasks.get(message.id)?.abort(); return null; }
+      assert.ok(!Object.hasOwn(message, 'userAgent'), 'Page messages must not supply the native UA');
       bridged++; const controller = new AbortController(); tasks.set(message.id, controller);
       try {
         const response = await fetch(message.url, { method: 'POST', headers: { ...message.headers, 'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Site': 'same-origin' }, body: Buffer.from(message.body, 'base64'), signal: controller.signal, redirect: 'manual' });
@@ -31,14 +32,11 @@ async function main() {
     } } } } };
   context.window = context; context.top = context;
   vm.createContext(context);
-  if (fs.existsSync(sourcePath)) {
+  try {
     const source = fs.readFileSync(sourcePath, 'utf8');
-    const start = 'static let fetchScript = #"""' + String.fromCharCode(10);
-    const script = source.split(start)[1]?.split('"""#')[0];
+    const script = source.split('static let fetchScript = #"""')[1]?.split('"""#')[0];
     assert.ok(script, 'Production fetch script must be available');
     vm.runInContext(script.replace('__LEGACY_AUTH_ORIGIN__', JSON.stringify(origin)).replace('__LEGACY_AUTH_ROUTES__', JSON.stringify(routes)), context);
-  }
-  try {
     const raw = '{"sample":"字节+/="}';
     const result = await context.fetch(origin + routes[0], { method: 'POST', body: raw, headers: { 'Content-Type': 'application/json' } });
     assert.equal(result.status, 201, 'Legacy official authentication must pass the metadata check');

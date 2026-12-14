@@ -237,6 +237,11 @@ struct PostLoginHandoffTests {
             let client = AuthClient(webCookieStore: store)
             let sent = try await client.requestCode(identifier: "fixture@example.invalid")
             try check(sent.hasMuseAccount, "Native requestCode must parse the real HTTP response")
+            let initialNativeRequests = fixture.app.received.filter { $0.url?.path == "/" || $0.url?.path.hasPrefix("/api/auth/native/") == true }
+            try check(initialNativeRequests.count == 3 && initialNativeRequests.allSatisfy {
+                guard let ua = $0.value(forHTTPHeaderField: "User-Agent") else { return true }
+                return !ua.contains("Safari/") && !ua.contains("iPhone OS 17_0")
+            }, "AuthClient bootstrap GET and both initial POSTs must not claim Safari or a fixed iOS version")
             let stale = HTTPCookie.cookies(withResponseHeaderFields:
                 ["Set-Cookie": "\(fixture.nativeCookieName)=stale-browser; Path=/; HttpOnly"], for: fixture.origin)[0]
             await store.setCookie(stale)

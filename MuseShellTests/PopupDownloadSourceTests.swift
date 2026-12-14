@@ -42,6 +42,11 @@ final class PopupDownloadSourceTests: XCTestCase {
         _ = try await chat.evaluateJavaScript("document.querySelector('button').click()")
         try await waitUntil { observer.popup?.url?.path == "/popup" && observer.popup?.isLoading == false }
         print("Popup fixture: popup loaded")
+        XCTAssertNil(observer.popup?.customUserAgent, "Popups must keep WebKit's default UA")
+        let popupRequest = try XCTUnwrap(server.received.first { $0.url?.path == "/popup" })
+        let popupUA = try await observer.popup?.evaluateJavaScript("navigator.userAgent") as? String
+        XCTAssertFalse(try XCTUnwrap(popupUA).isEmpty)
+        XCTAssertEqual(popupRequest.value(forHTTPHeaderField: "User-Agent"), popupUA)
         try await failAndClosePopup(observer, coordinator: coordinator)
         print("Popup fixture: failed navigation observed and close requested")
         try await waitUntil { root.presentedViewController == nil && observer.popup == nil }

@@ -20,7 +20,7 @@ final class AuthDiagnostics {
         "errorCode": ["hatch_vm_auth_no_match"],
         "flow": ["new", "started", "existing", "other", "absent"],
         "result": ["response", "headers", "network-error", "submitted", "failed", "started", "finished", "rejected", "connecting", "opened", "closed"],
-        "reason": ["context", "navigation-pending", "invalid-request", "queue-limit", "duplicate-id", "route", "method", "options", "headers", "body", "redirect", "response-limit", "document-changed", "cancelled", "timeout", "network"],
+        "reason": ["context", "navigation-pending", "invalid-request", "queue-limit", "duplicate-id", "route", "method", "options", "headers", "body", "user-agent", "redirect", "response-limit", "document-changed", "cancelled", "timeout", "network"],
         "error": ["TypeError", "AbortError", "NetworkError", "SecurityError", "SyntaxError", "other"],
         "statusType": types, "typeType": types, "messageType": types,
         "category": ["network", "unauthorized", "forbidden", "timeout", "other"]

@@ -1,11 +1,25 @@
 # 浏览器环境与账号风险核对
 
-核对日期：2026-12-10。本文是工程调查，不能代替 Muse 对客户端的授权或账号风险承诺。未修改现有 UA、认证或容器。
+2026-12-14 核对。1.1.10（120）是已确认可用的回滚基线。1.1.11（121）是本地候选，尚未构建或安装。
 
-## 当前实现
+## 1.1.11（121）如何减少版本错配
 
-- `WebView.swift` 为 WKWebView，主窗口设置固定 iPhone / iOS 17 / Safari 17 UA，popup 复制该值。
-- `AuthClient.swift` 使用相同的固定 UA；`LegacyWebKitAuthBridge.swift` 从主 WebView 接收 UA 后设置原生请求头。仅改变其中一处会使请求身份不一致。
+主窗口与弹窗使用 WebKit 默认 UA。iOS 16.0–16.3 的兼容桥在原生端通过 `WKContentWorld.defaultClient` 读取主框架的 `navigator.userAgent`，不接受网页消息提供的 UA。读取失败、空值、超过 1024 字节或出现不可打印 ASCII 字节时，当前请求失败并记录固定的 `user-agent` 原因，不记录 UA 内容。读取后会复核取消状态、页面代次和来源，避免把请求发到已切换的页面。兼容桥只处理原有 11 条同源 POST 路径。
+
+`LoginView` 中的独立 `AuthClient` 沿用 URLSession 默认身份。未发现主界面创建 `LoginView` 的调用。用户的 iOS 16.2 设备上独立 Safari 登录不可用，候选保留现有 App 内网页登录和附件预览路径。
+
+能确认的收益是去掉了错误的 iOS 17 和 Safari 17 声明。服务端仍可能根据默认 UA 下发不同网页，兼容桥仍使用原生网络传输。此次改动不能让 WKWebView 变成完整 Safari，也不能证明官方批准、登录一定成功或账号风险下降了多少。
+
+## 独立验证范围
+
+- 本地 Node 认证、唤醒、诊断三套测试和版本检查通过。Windows WebKit 2388 布局 20/20，附件桥 25/25，诊断首次 9/10，视频状态用例未捕获事件，整套独立重跑 10/10。布局与附件脚本和 `a550e2a` 一致。浏览器夹具没有访问 Muse 账号。
+- macOS 的 `Scripts/run-legacy-auth-bridge-tests.sh` 使用本地 HTTP 服务，核对导航、首个页面请求、唤醒和认证请求的 UA，并验证页面修改自身 `navigator` 不影响原生读取、取值失败时不发请求。`Scripts/run-postlogin-tests.sh` 检查独立原生客户端。两套尚未执行，Windows 缺少 Xcode。
+- 候选仍需原生构建、模拟器回归与 iOS 16.2 实际登录、恢复、Word、PDF、视频和下载验证。保留 `build/preview-validation-a550e2a/` 中的 1.1.10 未签名 IPA，已核对文件摘要。
+
+## 1.1.10（120）稳定基线实现（候选变更前）
+
+- 1.1.10 的 `WebView.swift` 使用 WKWebView；主窗口设置固定 iPhone / iOS 17 / Safari 17 UA，popup 复制该值。
+- 1.1.10 的 `AuthClient.swift` 使用相同的固定 UA；`LegacyWebKitAuthBridge.swift` 从主 WebView 接收 UA 后设置原生请求头。只改其中一处会使请求身份不一致。
 - UA 是身份字符串，不能升级设备 WebKit，不能获得 Safari 的完整浏览器能力、Cookie 容器、扩展或系统集成。版本串与设备运行时不一致是兼容性隐患；没有证据可据此计算封号概率。
 
 ## 三种容器的取舍
@@ -18,25 +32,9 @@
 
 ## Muse 公开条款的证据边界
 
-2026-12-10 直接读取 `muse.ai/terms`，页面为 Meta 的 Muse Supplemental Terms of Service，标示生效日期 2026-11-17。不得沿用域名旧产品的条款推断当前服务。
+2026-12-14 只读获取 Muse 补充条款，页面标示生效日期为 2026-11-17。第 4 节禁止绕过第三方条款、安全、访问控制、技术保护和 CAPTCHA，禁止未获授权的访问以及为掩盖自动化而串联跨系统操作。第 17 节允许针对违规或风险限制、暂停或停用访问。正文也纳入 Meta Terms 与 Meta AI Terms，两个关联页面此次只返回可提取标题，未取得完整正文。
 
-该页未列出专门针对 WKWebView、自定义 UA 或 Safari 的封禁规则，也没有给予本项目授权。条款第 17 节允许针对违规、安全风险等限制、暂停或停用访问，并纳入其他 Meta 条款；本轮已请求页面所链接的 Meta Terms 与 Meta AI Terms；两页均 HTTP 200，但可提取正文仅标题/页面壳，不能据此核对具体限制。完整关联条款核对仍未完成。没有发现专门规则，不等于允许第三方壳或保证不触发风控。服务实际检测方式与触发阈值未公开，不能据此断言一定封号或一定安全。
-
-技术建议：不要继续做“不可识别 Safari”的指纹伪装。若后续调整固定 UA，应统一检查网页、popup、AuthClient 和旧 WebKit 桥，先验证登录、跨日恢复与附件下载，不在本次预览改动中顺手切换容器或认证。
-
-## 用户补充：遵循条款优先
-
-用户明确要求以遵循官方条款降低可避免的风险。工程目标应据此调整为遵循官方允许的访问与登录方式，而非隐藏 WebView 身份。不能把“未发现针对 UA 的专门规则”写成合规验收通过。
-
-本轮源码确认：`AuthClient.swift` 在原生 URLSession 中重放网页登录请求，并与 WebView 同步 Cookie；`LegacyWebKitAuthBridge.swift` 在 iOS 16.0–16.3 将限定网页认证 POST 转交原生请求，同时设置 UA、Origin、Referer 及 Sec-Fetch 请求头。这些是既有兼容实现的事实，不是已确认的违规证据，也不是官方授权证据。需要与当前全部适用条款及官方允许的集成方式逐项核对；仅将 UA 改成真实系统版本不能完成这项审查。
-
-具体约束：不新增验证码、访问控制或服务端拒绝的绕过；不能以持续重试或身份伪装对抗明确拒绝。优先使用官方网页提供的交互登录或官方明确允许的接口。若官方没有认可第三方原生认证方式，则不能宣称现有认证桥已符合条款。当前尚未改动这些链路，避免把未经验证的调整当成问题已解决。
-
-## 本轮追加核对
-
-Muse 正文第 4 节禁止绕过第三方条款、安全、访问控制、技术保护、付费墙或 CAPTCHA，并禁止未获授权的数据/账户访问及某些隐藏自动化行为；第 17 节允许对违规或风险限制、暂停访问。这些具体限制不是对本壳或原生认证重放的授权。正文仍纳入 Meta Terms 与 Meta AI Terms，关联正文缺失意味着目前无法给出现有桥的合规结论。仅凭 UA 字符串也无法判断官方认可或封号概率。
-
-Apple 文档再次确认 SFSafariViewController 是独立网页界面，App 看不到网页交互与网站数据，要求 modal 呈现而非 child 嵌入；不能用它同时保持当前脚本/下载桥并声称完整 Safari。本次保持稳定链路，没有新增规避拒绝的行为。
+未在核对的补充条款中找到专门规定 WKWebView 或 UA 的条文。无法据此判断现有客户端、认证桥及原生登录代码已获准。官方咨询草稿位于 `docs/muse-official-consultation.md`，尚未发送。
 
 ## 官方来源
 
@@ -45,6 +43,7 @@ Apple 文档再次确认 SFSafariViewController 是独立网页界面，App 看�
 - Meta Terms（HTTP 200，正文未取得）：https://www.facebook.com/terms/
 - Meta AI Terms（HTTP 200，正文未取得）：https://www.facebook.com/legal/ai-terms
 - Muse 条款：`https://muse.ai/terms`
+- Apple WKContentWorld.defaultClient：`https://developer.apple.com/documentation/webkit/wkcontentworld/defaultclient`
 - Apple customUserAgent：`https://developer.apple.com/documentation/webkit/wkwebview/customuseragent`
 - Apple SFSafariViewController：`https://developer.apple.com/documentation/safariservices/sfsafariviewcontroller`
 - 对应 Apple 可读 JSON：`https://developer.apple.com/tutorials/data/documentation/safariservices/sfsafariviewcontroller.json`

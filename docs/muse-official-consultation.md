@@ -4,11 +4,11 @@
 
 ## 中文草稿
 
-您好，我们维护一个第三方 iOS 客户端项目，希望核实官方允许的访问与登录方式，并按要求调整。当前实现：
+您好，我们维护一个第三方 iOS 客户端项目，希望核实官方允许的访问与登录方式，并按要求调整。以下是截至 2026-12-14 的本地候选方案。
 
 - 使用 WKWebView 打开 Muse 官方网页，注入本地脚本进行手机布局适配、附件点击与原位预览；没有自动批量发送消息或采集账号数据的功能。
-- 主 WebView、弹出 WebView 和相关请求目前使用固定 iPhone / iOS 17 / Safari 17 User-Agent，即使设备系统更旧；我们希望确认应如何准确标识客户端。
-- 当前可见登录入口为官方网页。针对 iOS 16.0–16.3 的兼容桥会把限定同源认证/会话唤醒 POST 交给 URLSession，使用 WebView Cookie 数据存储同步会话，并设置 UA、Origin、Referer 和部分 Sec-Fetch 请求头。原生 AuthClient 模块仍在代码中，当前没有独立登录入口。
+- 当前使用的 1.1.10（120）在主窗口和弹窗固定声明 iPhone / iOS 17 / Safari 17。本地候选 1.1.11（121）改用 WebKit 默认 UA，认证兼容桥从 WebKit 隔离环境读取主框架 UA，独立原生客户端使用 URLSession 默认身份。候选尚未进行原生构建验证。
+- 当前主 WebView 提供网页登录。针对 iOS 16.0–16.3 的兼容桥会把限定同源认证/会话唤醒 POST 交给 URLSession，使用 WebView Cookie 数据存储同步会话，并设置页面 UA、Origin、Referer 和部分 Sec-Fetch 请求头。代码中另有 AuthClient / LoginView 原生认证实现；目前未发现应用界面创建 LoginView 的调用点。
 - 用户主动打开已有附件时，沿原 WebKit 下载链获取内容，自动缓存在 App 私有临时目录，使用 PDFKit/Quick Look 或只读文本在 App 内显示；不发给第三方文档转换服务。
 
 请帮助确认：
@@ -24,11 +24,11 @@
 
 ## English draft
 
-Hello, we maintain a third-party iOS client project and would like to confirm permitted access and login methods, then adjust accordingly. The current implementation:
+Hello, we maintain a third-party iOS client project and would like to confirm permitted access and login methods, then adjust accordingly. Our currently installed version and local candidate differ as described below.
 
 - Opens the official Muse website in WKWebView, injecting local scripts for mobile layout, attachment clicks, and inline previews. It has no feature for bulk automated messaging or account-data collection.
-- Currently uses a fixed iPhone / iOS 17 / Safari 17 User-Agent in the main/popup WebViews and related requests, including on older devices. We would like guidance on accurate client identification.
-- Exposes the official web login. On iOS 16.0–16.3, a compatibility bridge forwards an allowlist of same-origin authentication/session-wake POST requests via URLSession, synchronizes cookies with the WebView data store, and sets UA, Origin, Referer, and certain Sec-Fetch headers. A native AuthClient module remains in the source but has no separate login entry point.
+- Version 1.1.10 (120) identifies the main and popup WebViews as iPhone / iOS 17 / Safari 17. Our local 1.1.11 (121) candidate keeps the default WebKit UA and reads it from the main frame in an isolated WebKit content world for the compatibility bridge. The separate native client uses URLSession defaults. Native build validation is pending.
+- Exposes the official web login. On iOS 16.0–16.3, a compatibility bridge forwards an allowlist of same-origin authentication/session-wake POST requests via URLSession, synchronizes cookies with the WebView data store, and sets UA, Origin, Referer, and certain Sec-Fetch headers. A native AuthClient / LoginView implementation also remains in source; no app UI call site constructing LoginView was found.
 - Retrieves attachments the user chooses to open through the original WebKit download flow, temporarily caches them in the private app sandbox, and displays them using PDFKit, Quick Look, or read-only text. It does not send them to third-party document-conversion services.
 
 Could you clarify:

@@ -28,7 +28,6 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
     private var generation = UUID()
     private var navigationPending = false
     private var jobs: [String: Task<Void, Never>] = [:]
-    private let userAgent: String
     private let timeout: TimeInterval = 30
     private static let requestLimit = 256 * 1024
     private static let responseLimit = 1024 * 1024
@@ -38,8 +37,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         "x-hatch-activation-source", "x-hatch-auth-check-id", "x-hatch-session-refreshed"
     ]
 
-    init(userAgent: String, diagnostics: AuthDiagnostics? = nil) {
-        self.userAgent = userAgent
+    init(diagnostics: AuthDiagnostics? = nil) {
         self.diagnostics = diagnostics
     }
 
@@ -116,10 +114,13 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
             defer { if self.generation == currentGeneration { self.jobs[id] = nil } }
             var observedStatus: Int?
             do {
+                let userAgent = try await Self.runtimeUserAgent(in: webView)
+                try Task.checkCancellation()
+                guard self.generation == currentGeneration, Self.sameOrigin(webView.url) else { throw CancellationError() }
                 var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: self.timeout)
                 request.httpMethod = "POST"; request.httpBody = bytes
                 request.allHTTPHeaderFields = headers
-                request.setValue(self.userAgent, forHTTPHeaderField: "User-Agent")
+                request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
                 request.setValue(Self.origin.absoluteString, forHTTPHeaderField: "Origin")
                 request.setValue(Self.origin.absoluteString + "/", forHTTPHeaderField: "Referer")
                 request.setValue("empty", forHTTPHeaderField: "Sec-Fetch-Dest")
@@ -176,6 +177,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
                 let reason: String
                 if self.generation != currentGeneration { reason = "document-changed" }
                 else if Task.isCancelled || error is CancellationError || code == NSURLErrorCancelled { reason = "cancelled" }
+                else if error is InvalidUserAgent { reason = "user-agent" }
                 else if let status = observedStatus, (300..<400).contains(status) { reason = "redirect" }
                 else if code == NSURLErrorTimedOut { reason = "timeout" }
                 else if code == NSURLErrorDataLengthExceedsMaximum { reason = "response-limit" }
@@ -198,6 +200,24 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         let path = url.path.isEmpty ? "/" : url.path
         let cookiePath = cookie.path.isEmpty ? "/" : cookie.path
         return hostMatches && (path == cookiePath || (path.hasPrefix(cookiePath) && (cookiePath.hasSuffix("/") || path.dropFirst(cookiePath.count).first == "/")))
+    }
+
+    private struct InvalidUserAgent: Error {}
+
+    // WebKit owns the UA. Never accept a page message or page-world override as its source.
+    private static func runtimeUserAgent(in webView: WKWebView) async throws -> String {
+        let value: Any?
+        do {
+            value = try await webView.callAsyncJavaScript("return navigator.userAgent;", arguments: [:], in: nil, contentWorld: .defaultClient)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw InvalidUserAgent()
+        }
+        guard let ua = value as? String, ua.utf8.count <= 1024,
+              !ua.trimmingCharacters(in: .whitespaces).isEmpty,
+              ua.utf8.allSatisfy({ (32...126).contains($0) }) else { throw InvalidUserAgent() }
+        return ua
     }
 
     private final class RejectRedirects: NSObject, URLSessionTaskDelegate {
