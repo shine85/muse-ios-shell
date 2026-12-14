@@ -795,7 +795,7 @@ struct WebView: UIViewRepresentable {
         config.userContentController.addUserScript(errorScript)
 
         config.userContentController.add(context.coordinator, name: "shellDebug")
-        config.userContentController.add(context.coordinator, name: "shellFilePreview")
+        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "shellFilePreview")
         config.userContentController.addUserScript(WKUserScript(source: PreviewLayout.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         config.userContentController.addUserScript(WKUserScript(source: FilePreviewBridge.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         config.userContentController.add(context.coordinator, name: "shellAuthDiagnostic")
@@ -1225,7 +1225,7 @@ struct WebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.name == "shellFileDiagnostic" {
                 if let event = message.body as? [String: Any] { model.fileDiagnostics.record(event) }
@@ -1234,10 +1234,6 @@ struct WebView: UIViewRepresentable {
             if message.name == "shellAuthDiagnostic" {
                 guard message.frameInfo.isMainFrame, let event = message.body as? [String: Any] else { return }
                 model.authDiagnostics.record(event)
-                return
-            }
-            if message.name == "shellFilePreview" {
-                receiveFilePreview(message)
                 return
             }
             guard message.name == "shellDebug", let text = message.body as? String else { return }
@@ -1251,6 +1247,7 @@ struct WebView: UIViewRepresentable {
             let webView: WKWebView
             let previewID: UUID?
             let documentID: UUID?
+            var writer: LocalAttachmentWriter? = nil
         }
         private var localPreviews: [String: LocalPreview] = [:]
         var authCompatibility: LegacyWebKitAuthBridge?
@@ -1297,7 +1294,10 @@ struct WebView: UIViewRepresentable {
             if let documentID = entry.documentID { model.documentPreview.dismiss(documentID) }
         }
 
-        private func receiveFilePreview(_ message: WKScriptMessage) {
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                                   replyHandler: @escaping (Any?, String?) -> Void) {
+            var accepted = false
+            defer { replyHandler(accepted, nil) }
             guard let fields = message.body as? [String: Any], let kind = fields["kind"] as? String,
                   let webView = message.webView else { return }
             if kind == "remote" {
@@ -1335,7 +1335,9 @@ struct WebView: UIViewRepresentable {
                 let previewID = isPDF ? model.pdfPreview.begin(title: name) : nil
                 let inline = fields["inline"] as? Bool == true
                 let documentID = isPDF ? nil : model.documentPreview.begin(title: name, inline: inline)
-                localPreviews[id] = LocalPreview(frame: message.frameInfo, webView: webView, previewID: previewID, documentID: documentID)
+                let writer = LocalAttachmentWriter(name: name)
+                localPreviews[id] = LocalPreview(frame: message.frameInfo, webView: webView, previewID: previewID, documentID: documentID, writer: writer)
+                watchAttachment(id, writer: writer)
                 if let documentID, inline { inlineDocuments.register(documentID, key: id, frame: message.frameInfo, webView: webView) }
                 webView.callAsyncJavaScript("window.dispatchEvent(new Event('resize'));", arguments: [:], in: message.frameInfo, in: .page, completionHandler: nil)
                 return
@@ -1352,23 +1354,41 @@ struct WebView: UIViewRepresentable {
                 if let documentID = entry.documentID { model.shareDocument(documentID) }
                 return
             }
+            guard let writer = entry.writer else { return }
             if kind == "error" {
-                model.fileDiagnostics.record(["source": "bridge", "result": "failed", "state": "read"])
-                if let previewID = entry.previewID { model.pdfPreview.fail(id: previewID, message: "附件读取失败，文件可能已失效或过大。") }
-                else if let documentID = entry.documentID { model.documentPreview.fail(id: documentID, message: "附件读取失败，文件可能已失效或过大。") }
+                failAttachment(id, state: "read", message: "附件读取中断，请重新下载。")
                 return
             }
-            guard kind == "data", let base64 = fields["data"] as? String, base64.utf8.count <= 45 * 1024 * 1024,
-                  let data = Data(base64Encoded: base64) else {
-                model.fileDiagnostics.record(["source": "bridge", "result": "failed", "state": "decode"])
-                if let previewID = entry.previewID { model.pdfPreview.fail(id: previewID, message: "附件数据无效或超过可读取大小。") }
-                else if let documentID = entry.documentID { model.documentPreview.fail(id: documentID, message: "附件数据无效或超过可读取大小。") }
-                return
+            guard kind == "data" else { return }
+            do {
+                let file = try writer.append(fields)
+                accepted = true
+                guard let file else { watchAttachment(id, writer: writer); return }
+                localPreviews[id]?.writer = nil
+                model.fileDiagnostics.record(["source": "bridge", "result": "finished", "state": "save"])
+                fileDownloads.deliver(file, mimeType: writer.mimeType, previewID: entry.previewID, documentID: entry.documentID)
+            } catch {
+                let state = error is LocalAttachmentWriter.Failure ? "decode" : "save"
+                failAttachment(id, state: state, message: "附件保存失败：\(error.localizedDescription)")
             }
-            model.fileDiagnostics.record(["source": "bridge", "result": "finished", "state": "read"])
-            // 已读取的 PDF 仍属于来源文档，pagehide/移除源时还需使阅读身份失效。
-            fileDownloads.saveLocal(data: data, name: fields["name"] as? String ?? "附件",
-                                    mimeType: fields["mimeType"] as? String ?? "", previewID: entry.previewID, documentID: entry.documentID)
+        }
+
+        private func watchAttachment(_ id: String, writer: LocalAttachmentWriter) {
+            writer.timeout = Task { @MainActor [weak self, weak writer] in
+                do { try await Task.sleep(nanoseconds: 60_000_000_000) } catch { return }
+                guard let self, let writer, self.localPreviews[id]?.writer === writer else { return }
+                self.failAttachment(id, state: "read", message: "附件读取超时，请重新下载。")
+                self.localPreviews[id]?.webView.callAsyncJavaScript("window.__museCancelFilePreview?.(id);",
+                    arguments: ["id": id], in: self.localPreviews[id]?.frame, in: .page, completionHandler: nil)
+            }
+        }
+
+        private func failAttachment(_ id: String, state: String, message: String) {
+            guard let entry = localPreviews[id], entry.writer != nil else { return }
+            localPreviews[id]?.writer = nil
+            model.fileDiagnostics.record(["source": "bridge", "result": "failed", "state": state])
+            if let previewID = entry.previewID { model.pdfPreview.fail(id: previewID, message: message) }
+            if let documentID = entry.documentID { model.documentPreview.fail(id: documentID, message: message) }
         }
 
         private static func rectangle(_ value: Any?) -> CGRect? {

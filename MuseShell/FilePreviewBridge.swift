@@ -14,8 +14,8 @@ enum FilePreviewBridge {
       var pendingDownloads = [];
       var sequence = 0;
       var pending = false;
-      var maxBytes = 32 * 1024 * 1024;
-      function post(message) { window.webkit.messageHandlers.shellFilePreview.postMessage(message); }
+      var blockBytes = 384 * 1024;
+      function post(message) { return window.webkit.messageHandlers.shellFilePreview.postMessage(message); }
       function isPDF(type, url) {
         return String(type || '').split(';')[0].toLowerCase() === 'application/pdf' || /\.pdf(?:[?#]|$)/i.test(url || '') || /^data:application\/pdf[;,]/i.test(url || '');
       }
@@ -105,6 +105,17 @@ enum FilePreviewBridge {
         pendingDownloads.splice(pendingDownloads.indexOf(pending),1);
         sourceIDs.add(id);mountSlot(id,pending.source,pending.name);return true;
       };
+      // 只延后正在读取的附件的撤销。WebKit 即使已构造 Request 也可能还没取得字节。
+      var revoke = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = function (url) {
+        var entry = active.get(url);
+        if (entry) { entry.revoke = true; return; }
+        revoke(url);
+      };
+      function release(url, entry) {
+        active.delete(url);
+        if (entry.revoke) revoke(url);
+      }
       function read(url, name, type, source) {
         if (active.has(url)) return active.get(url).id;
         var id = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2) + '-' + (++sequence);
@@ -125,27 +136,58 @@ enum FilePreviewBridge {
         // 脚本触发点击后可能同步移除链接，等当前调用栈结束再选择阅读位置。
         if (source && !pdf) queueMicrotask(begin);
         else begin();
-        transfer.then(function (response) {
-          if (!response.ok) throw new Error('resource unavailable');
-          return response.blob();
-        }).then(function (blob) {
-          if (blob.size > maxBytes) throw new Error('bridge size limit');
+        function encode(part) {
           return new Promise(function (resolve, reject) {
-            if (!active.has(url) || active.get(url).id !== id) { reject(new Error('cancelled')); return; }
             var reader = new FileReader();
             active.get(url).reader = reader;
-            reader.onload = function () { resolve({data:String(reader.result || '').split(',')[1] || '', type:blob.type || type || ''}); };
-            reader.onerror = reject;
-            reader.onabort = reject;
-            reader.readAsDataURL(blob);
+            reader.onload = function () { resolve(reader.result.split(',')[1]); };
+            reader.onerror = reader.onabort = reject;
+            reader.readAsDataURL(part);
           });
-        }).then(function (result) {
-          if (!active.has(url) || active.get(url).id !== id) return;
-          post({kind:'data', id:id, name:name, mimeType:result.type, data:result.data});
+        }
+        async function send(part, offset, total, mime) {
+          if (active.get(url)?.id !== id) throw new Error('cancelled');
+          var data = await encode(part);
+          if (active.get(url)?.id !== id) throw new Error('cancelled');
+          // 收到原生落盘确认后再读下一块，避免 WebKit 消息队列积压整份附件。
+          var accepted = await post({kind:'data', id:id, mimeType:mime, data:data, offset:offset, total:total});
+          if (accepted !== true) throw new Error('write rejected');
+        }
+        transfer.then(async function (response) {
+          if (!response.ok) throw new Error('resource unavailable');
+          var total = Number(response.headers.get('Content-Length'));
+          var mime = response.headers.get('Content-Type') || type || '';
+          if (response.body && Number.isSafeInteger(total) && total > 0) {
+            var stream = response.body.getReader();
+            var buffer = new Uint8Array(Math.min(blockBytes,total)), used = 0, offset = 0;
+            while (true) {
+              var next = await stream.read();
+              if (next.done) break;
+              var bytes = next.value;
+              if (bytes.length > total - offset - used) throw new Error('unexpected length');
+              for (var i = 0; i < bytes.length;) {
+                var count = Math.min(bytes.length-i, buffer.length-used);
+                buffer.set(bytes.subarray(i,i+count),used); used += count; i += count;
+                if (used === buffer.length && offset + used < total) {
+                  await send(new Blob([buffer]),offset,total,mime);
+                  offset += used; used = 0;
+                }
+              }
+            }
+            if (offset + used !== total) throw new Error('incomplete attachment');
+            await send(new Blob([buffer.subarray(0,used)]),offset,total,mime);
+          } else {
+            // 部分本地响应没有长度，按 Blob 自身长度切片，禁止整文件编码。
+            var blob = await response.blob();
+            for (var start = 0; start < blob.size || start === 0; start += blockBytes) {
+              await send(blob.slice(start,start+blockBytes),start,blob.size,blob.type || mime);
+            }
+          }
         }).catch(function () {
-          if (active.has(url) && active.get(url).id === id) post({kind:'error', id:id});
-        }).then(function () {
-          if (active.has(url) && active.get(url).id === id) active.delete(url);
+          controller.abort();
+          if (active.get(url)?.id === id) post({kind:'error', id:id});
+        }).finally(function () {
+          if (active.get(url)?.id === id) release(url, active.get(url));
         });
         return id;
       }
@@ -153,7 +195,7 @@ enum FilePreviewBridge {
         sourceIDs.delete(id);
         active.forEach(function (entry, url) {
           if (entry.id !== id) return;
-          active.delete(url);
+          release(url, entry);
           entry.controller.abort();
           if (entry.reader && entry.reader.readyState === 1) entry.reader.abort();
         });

@@ -52,7 +52,7 @@ final class FileDownloadTests: XCTestCase {
         let (model, coordinator, webView, window) = makeWebView()
         defer { window.isHidden = true; withExtendedLifetime(coordinator) {} }
         let scripts = webView.configuration.userContentController
-        scripts.add(coordinator, name: "shellFilePreview")
+        scripts.addScriptMessageHandler(coordinator, contentWorld: .page, name: "shellFilePreview")
         scripts.addUserScript(WKUserScript(source: FilePreviewBridge.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         defer { scripts.removeScriptMessageHandler(forName: "shellFilePreview") }
         let base64 = makePDF().base64EncodedString()
@@ -104,7 +104,7 @@ final class FileDownloadTests: XCTestCase {
         let (model, coordinator, webView, window) = makeWebView()
         defer { window.isHidden = true; withExtendedLifetime(coordinator) {} }
         let scripts = webView.configuration.userContentController
-        scripts.add(coordinator, name: "shellFilePreview")
+        scripts.addScriptMessageHandler(coordinator, contentWorld: .page, name: "shellFilePreview")
         scripts.addUserScript(WKUserScript(source: FilePreviewBridge.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         defer { scripts.removeScriptMessageHandler(forName: "shellFilePreview") }
         let cookie = try XCTUnwrap(HTTPCookie(properties: [.domain: "127.0.0.1", .path: "/", .name: "preview_session", .value: "fixture"]))
@@ -127,7 +127,7 @@ final class FileDownloadTests: XCTestCase {
         let (model, coordinator, webView, window) = makeWebView()
         defer { window.isHidden = true; withExtendedLifetime(coordinator) {} }
         let scripts = webView.configuration.userContentController
-        scripts.add(coordinator, name: "shellFilePreview")
+        scripts.addScriptMessageHandler(coordinator, contentWorld: .page, name: "shellFilePreview")
         scripts.addUserScript(WKUserScript(source: FilePreviewBridge.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
         defer { scripts.removeScriptMessageHandler(forName: "shellFilePreview") }
         webView.loadHTMLString("<p id='conversation'>原对话</p>", baseURL: nil)
@@ -173,12 +173,66 @@ final class FileDownloadTests: XCTestCase {
         }
     }
 
+    func testLargeRevokedAttachmentIsCompleteAndShareableUntilShareEnds() async throws {
+        let (model, coordinator, webView, window) = makeWebView()
+        defer { window.isHidden = true; withExtendedLifetime(coordinator) {} }
+        let scripts = webView.configuration.userContentController
+        scripts.addScriptMessageHandler(coordinator, contentWorld: .page, name: "shellFilePreview")
+        scripts.addUserScript(WKUserScript(source: FilePreviewBridge.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
+        defer { scripts.removeScriptMessageHandler(forName: "shellFilePreview") }
+        webView.loadHTMLString("<p>下载附件</p>", baseURL: nil)
+        try await waitUntil { !webView.isLoading }
+        _ = try await webView.evaluateJavaScript("""
+        (() => {
+          const unit = new Uint8Array(1024*1024).fill(165);
+          const link = document.createElement('a'); link.hidden = true; link.download = 'large.bin';
+          link.href = URL.createObjectURL(new Blob([...Array(50).fill(unit),Uint8Array.of(4,7,255)]));
+          document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(link.href);
+          return true;
+        })();
+        """)
+        try await waitUntil { model.documentPreview.items.values.contains { $0.state != .loading } }
+        let item = try XCTUnwrap(model.documentPreview.items.values.first)
+        let file = try XCTUnwrap(item.file, "下载结果为 \(item.state)")
+        model.shareDocument(item.id)
+        XCTAssertEqual(model.shareURL, file)
+        model.documentPreview.dismiss(item.id)
+        let input = try FileHandle(forReadingFrom: file)
+        let expected = Data(repeating: 165, count: 1024 * 1024)
+        for _ in 0..<50 { XCTAssertEqual(try input.read(upToCount: expected.count), expected) }
+        XCTAssertEqual(try input.readToEnd(), Data([4, 7, 255]))
+        try input.close()
+        model.finishShare(file)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    func testInvalidAttachmentBlocksCannotPublishOrLeavePartialFiles() throws {
+        let block = LocalAttachmentWriter.blockBytes
+        let bytes = Data(repeating: 12, count: block).base64EncodedString()
+        func part(_ offset: Int, _ total: Int, _ data: String) -> [String: Any] {
+            ["total": total, "offset": offset, "mimeType": "application/octet-stream", "data": data]
+        }
+        let start = part(0, block + 3, bytes)
+        for invalid in [start, part(block+1, block+3, "AQI="), part(block, block+4, "AQIDBA=="),
+                        part(block, block+3, "!!!!"), part(block, block+3, "AQI=")] {
+            var writer: LocalAttachmentWriter? = LocalAttachmentWriter(name: "large.bin")
+            XCTAssertNil(try writer?.append(start))
+            let directory = try XCTUnwrap(writer?.destination).deletingLastPathComponent()
+            XCTAssertThrowsError(try writer?.append(invalid))
+            writer = nil
+            XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        }
+        let writer = LocalAttachmentWriter(name: "oversize.bin")
+        XCTAssertThrowsError(try writer.append(part(0, 512 * 1024 * 1024 + 1, bytes)))
+        XCTAssertNil(writer.destination)
+    }
+
     // PDF sniffing changes the reader identity; parent-frame removal must end that identity too.
     func testRemovingChildFrameInvalidatesPromotedPDF() async throws {
         let (model, coordinator, webView, window) = makeWebView()
         defer { window.isHidden = true; withExtendedLifetime(coordinator) {} }
         let scripts = webView.configuration.userContentController
-        scripts.add(coordinator, name: "shellFilePreview")
+        scripts.addScriptMessageHandler(coordinator, contentWorld: .page, name: "shellFilePreview")
         // Keep this regression dependent on the parent's missing-frame message only.
         scripts.addUserScript(WKUserScript(source: "window.addEventListener('pagehide', function(event) { event.stopImmediatePropagation(); }, true);", injectionTime: .atDocumentStart, forMainFrameOnly: false))
         scripts.addUserScript(WKUserScript(source: FilePreviewBridge.script, injectionTime: .atDocumentEnd, forMainFrameOnly: false))
@@ -247,12 +301,13 @@ final class FileDownloadTests: XCTestCase {
 
 /// Logs only controlled loopback fixture requests, never production traffic.
 @MainActor
-private final class DownloadTraceDelegate: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+private final class DownloadTraceDelegate: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
     private let coordinator: WebView.Coordinator
     init(coordinator: WebView.Coordinator) { self.coordinator = coordinator }
 
-    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        coordinator.userContentController(userContentController, didReceive: message)
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage,
+                               replyHandler: @escaping (Any?, String?) -> Void) {
+        coordinator.userContentController(userContentController, didReceive: message, replyHandler: replyHandler)
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {

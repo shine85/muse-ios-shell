@@ -35,9 +35,11 @@ final class DocumentPreviewStore: ObservableObject {
         item.file = file
         do {
             let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
-            guard ((attributes[.size] as? NSNumber)?.intValue ?? 0) > 0 else { throw PreviewError.message("附件为空，无法预览。") }
+            let size = (attributes[.size] as? NSNumber)?.intValue ?? 0
+            guard size > 0 else { throw PreviewError.message("附件为空，无法预览。") }
             let type = UTType(filenameExtension: file.pathExtension) ?? UTType(mimeType: mimeType)
             if type?.conforms(to: .plainText) == true || Self.sourceExtensions.contains(file.pathExtension.lowercased()) {
+                guard size <= 32 * 1024 * 1024 else { throw PreviewError.message("文本过大，已完整下载，可选择分享或另存。") }
                 let data = try Data(contentsOf: file)
                 let encoding: String.Encoding = data.starts(with: [0xff, 0xfe]) || data.starts(with: [0xfe, 0xff]) ? .utf16 : .utf8
                 guard let text = String(data: data, encoding: encoding), !text.utf8.contains(0) else { throw PreviewError.message("文本编码不受支持；可选择分享或另存后打开。") }

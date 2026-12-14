@@ -32,7 +32,7 @@ fetch 观察器返回观察链，成功仍交付原 Response，拒绝仍传播�
 
 `PreviewLayout.swift` 处理语义内容区域与页面几何。`FilePreviewBridge.swift` 在每个所属 frame 内处理 blob/data、发现明确 PDF 源；不从 canvas 猜测地址。HTTP 导航由 WebKit 按真实 PDF MIME 或下载策略转换为原 `WKDownload`，不重新发送原导航请求。已有 HTTP 嵌入源提供“在 App 内阅读 PDF”按钮，点击后才通过同一 WKWebView 发起显式文件下载。未知来源的 PDF.js/canvas viewer 保持原状。
 
-`FileDownloads.swift` 按 WKDownload 身份隔离目标与结果，PDF 文件交给真实 PDFDocument 解析；空、损坏、加密、HTTP 或读取错误显式展示。普通附件使用沙盒临时缓存的独立 UUID 目录，进入原位阅读或 FIFO 补充阅读队列，同名附件不互相覆盖。阅读与分享共同持有缓存，全部结束后释放；无需用户先保存至文件 App。UTF8 与带 BOM UTF16 文本/源码以只读 UITextView 显示，其他文件用 QLPreviewController.canPreview 预检，预检不等于文件已成功解码。blob/data 桥接上限为 32 MiB，超过时明确失败；HTTP 下载不经过 base64 桥。该上限是当前实现边界，不代表 PDFKit 文件大小限制。
+`FileDownloads.swift` 按 WKDownload 身份隔离目标与结果，PDF 文件交给真实 PDFDocument 解析；空、损坏、加密、HTTP 或读取错误显式展示。普通附件使用沙盒临时缓存的独立 UUID 目录，进入原位阅读或 FIFO 补充阅读队列，同名附件不互相覆盖。阅读与分享共同持有缓存，全部结束后释放；无需用户先保存至文件 App。UTF8 与带 BOM UTF16 文本/源码以只读 UITextView 显示，其他文件用 QLPreviewController.canPreview 预检，预检不等于文件已成功解码。1.1.14 起，blob/data 通过 384 KiB 分块传输，原生逐块校验偏移、总长和内容长度，写入成功才允许继续。WebKit 提供响应流和长度时直接读取，缺少长度时按 Blob 切片。临时链接若在读取中请求撤销，延后到结束或取消时释放。单文件最多 512 MiB，连续 60 秒没有新块则终止，取消、超时和失败会清理未完成文件。超过 32 MiB 的纯文本保留完整原件供分享或另存，避免将大文本整体载入阅读器。HTTP 下载继续使用 WKDownload。
 
 `InlineDocumentPreview.swift` 将真实文本/Quick Look 子控制器加入所属 WKWebView 滚动内容，并按 DOM 位置、frame 变换、可见容器裁剪定位。主 frame 的 HTTP 来源保留整条导航最初的 URL/方法以处理重定向；其他 frame 按 URL/方法唯一匹配，歧义或缺失时不猜测位置。来源隐藏、换 URL、移除、关闭或 pagehide 取消身份。`FilePresentation.swift` 从当前窗口顶层控制器显示补充阅读、分享和错误，支持网页 popup；阅读页关闭使身份失效并取消对应传输，迟到成功或失败不重新打开旧附件。聊天 WKWebView 保留。
 

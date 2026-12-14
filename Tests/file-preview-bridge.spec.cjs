@@ -11,12 +11,69 @@ function test(name, run) { cases.push({ name, run }); }
 async function mount(page, html = '') {
   await page.addInitScript(() => {
     window.received = [];
-    window.webkit = {messageHandlers:{shellFilePreview:{postMessage(value){window.received.push(value);}}}};
+    window.webkit = {messageHandlers:{shellFilePreview:{postMessage(value){window.received.push(value); return true;}}}};
   });
   await page.route('http://preview.test/**', route => route.fulfill({contentType:'text/html', body:html}));
   await page.goto('http://preview.test/');
   await page.evaluate(script);
 }
+
+// Check the real WebKit byte stream without retaining a second copy of the whole file.
+for (const size of [50, 25, 30, 100, 200]) {
+  test('revoked ' + size + ' MiB attachment arrives intact one acknowledged block at a time', async page => {
+    await mount(page);
+    const result = await page.evaluate(async size => {
+      const unit = new Uint8Array(1024 * 1024);
+      for (let i=0; i<unit.length; i++) unit[i] = i % 251;
+      const link = document.createElement('a');
+      link.download = 'random.bin'; link.hidden = true;
+      link.href = URL.createObjectURL(new Blob([...Array(size).fill(unit), Uint8Array.of(253,254,255)]));
+      const total = size * unit.length + 3;
+      let offset = 0, pending = false, id;
+      return new Promise(resolve => {
+        const timer = setTimeout(() => resolve('timeout at ' + offset), 90000);
+        window.webkit.messageHandlers.shellFilePreview.postMessage = async msg => {
+          if (msg.kind === 'begin') { id = msg.id; return true; }
+          if (msg.kind !== 'data') { resolve(msg.kind); return false; }
+          if (!id || msg.id !== id || pending || msg.total !== total || offset !== msg.offset || msg.data.length > 524288) {
+            resolve('invalid block at ' + offset); return false;
+          }
+          pending = true;
+          const bytes = atob(msg.data);
+          if (!bytes.length) { resolve('empty block'); return false; }
+          for (let i=0; i<bytes.length; i++,offset++) {
+            const expected = offset < total-3 ? unit[offset % unit.length] : 256 + offset - total;
+            if (bytes.charCodeAt(i) !== expected) { resolve('corrupt at ' + offset); return false; }
+          }
+          if (offset === bytes.length) await new Promise(r => setTimeout(r, 50));
+          pending = false;
+          if (offset === total) { clearTimeout(timer); resolve(offset); }
+          return true;
+        };
+        document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(link.href);
+      });
+    }, size);
+    assert.equal(result, size * 1024 * 1024 + 3);
+  });
+}
+
+test('closing during an unacknowledged block stops the transfer', async page => {
+  await mount(page);
+  await page.evaluate(() => {
+    window.webkit.messageHandlers.shellFilePreview.postMessage = msg => {
+      received.push(msg.kind);
+      if (msg.kind === 'data') return new Promise(resolve => { window.resume = resolve; });
+      return true;
+    };
+    const a = document.createElement('a'); a.download = 'stop.bin'; a.hidden = true;
+    a.href = URL.createObjectURL(new Blob([new Uint8Array(2048000)]));
+    document.body.appendChild(a); a.click();
+  });
+  await page.waitForFunction(() => window.resume !== undefined);
+  await page.evaluate(() => { dispatchEvent(new Event('pagehide')); resume(true); });
+  await page.waitForTimeout(150);
+  assert.deepEqual(await page.evaluate(() => received), ['begin','data','cancel']);
+});
 
 // Leaving the old click path active either navigates away or omits the real bytes.
 test('blob PDF click sends one real byte payload without leaving the chat', async page => {

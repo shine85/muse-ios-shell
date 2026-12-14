@@ -106,44 +106,45 @@ final class FileDownloads: NSObject, WKDownloadDelegate {
             return
         }
         model.fileDiagnostics.record(["source": "wk-download", "result": "finished"])
-        if let id = transfer.previewID {
-            guard model.pdfPreview.item?.id == id else { removePartialFile(destination); return }
-            do {
-                model.pdfPreview.complete(id: id, data: try Data(contentsOf: destination, options: .mappedIfSafe))
-            } catch {
-                model.pdfPreview.fail(id: id, message: "无法读取 PDF：\(error.localizedDescription)")
+        deliver(destination, mimeType: transfer.mimeType, previewID: transfer.previewID, documentID: transfer.documentID)
+    }
+
+    func deliver(_ destination: URL, mimeType: String, previewID: UUID?, documentID: UUID?) {
+        do {
+            if let id = previewID {
+                defer { removePartialFile(destination) }
+                guard model.pdfPreview.item?.id == id else { return }
+                model.pdfPreview.complete(id: id, data: try Data(contentsOf: destination, options: .alwaysMapped))
+                return
             }
-            removePartialFile(destination)
-        } else {
-            do {
-                let handle = try FileHandle(forReadingFrom: destination)
-                let prefix: Data
-                do {
-                    prefix = try handle.read(upToCount: 1024) ?? Data()
-                    try handle.close()
-                } catch {
-                    try? handle.close()
-                    throw error
-                }
-                if prefix.range(of: Data("%PDF-".utf8)) != nil {
-                    if let id = transfer.documentID, model.documentPreview.items[id] == nil { removePartialFile(destination); return }
-                    let data = try Data(contentsOf: destination, options: .mappedIfSafe)
-                    let id = model.pdfPreview.begin(title: destination.lastPathComponent)
-                    if let documentID = transfer.documentID {
-                        didPromoteToPDF?(documentID, id)
-                        model.documentPreview.dismiss(documentID)
-                    }
-                    model.pdfPreview.complete(id: id, data: data)
-                    removePartialFile(destination)
-                } else if let id = transfer.documentID {
-                    model.documentPreview.complete(id: id, file: destination, mimeType: transfer.mimeType)
-                } else {
-                    removePartialFile(destination)
-                }
-            } catch {
-                reportFailure(transfer, message: "附件读取失败：\(error.localizedDescription)")
+            guard let documentID, model.documentPreview.items[documentID] != nil else {
                 removePartialFile(destination)
+                return
             }
+            let handle = try FileHandle(forReadingFrom: destination)
+            let prefix: Data
+            do {
+                prefix = try handle.read(upToCount: 1024) ?? Data()
+                try handle.close()
+            } catch {
+                try? handle.close()
+                throw error
+            }
+            if Self.isPDF(mimeType: mimeType, filename: destination.lastPathComponent) || prefix.range(of: Data("%PDF-".utf8)) != nil {
+                let data = try Data(contentsOf: destination, options: .alwaysMapped)
+                let id = model.pdfPreview.begin(title: destination.lastPathComponent)
+                didPromoteToPDF?(documentID, id)
+                model.documentPreview.dismiss(documentID)
+                model.pdfPreview.complete(id: id, data: data)
+                removePartialFile(destination)
+            } else {
+                model.documentPreview.complete(id: documentID, file: destination, mimeType: mimeType)
+            }
+        } catch {
+            let message = "附件读取失败：\(error.localizedDescription)"
+            if let documentID { model.documentPreview.fail(id: documentID, message: message) }
+            else { reportFailure(previewID, message: message) }
+            removePartialFile(destination)
         }
     }
 
@@ -152,34 +153,6 @@ final class FileDownloads: NSObject, WKDownloadDelegate {
         model.fileDiagnostics.record(["source": "wk-download", "result": "failed", "code": (error as NSError).code])
         removePartialFile(transfer.destination)
         reportFailure(transfer, message: "附件下载失败：\(error.localizedDescription)")
-    }
-
-    func saveLocal(data: Data, name: String, mimeType: String, previewID: UUID?, documentID: UUID? = nil) {
-        if let documentID, model.documentPreview.items[documentID] == nil { return }
-        if let id = previewID {
-            model.pdfPreview.complete(id: id, data: data)
-            return
-        }
-        if Self.isPDF(mimeType: mimeType, filename: name) || data.prefix(1024).range(of: Data("%PDF-".utf8)) != nil {
-            let id = model.pdfPreview.begin(title: name)
-            if let documentID { didPromoteToPDF?(documentID, id); model.documentPreview.dismiss(documentID) }
-            model.pdfPreview.complete(id: id, data: data)
-            return
-        }
-        let id = documentID ?? model.documentPreview.begin(title: name)
-        var destination: URL?
-        do {
-            guard model.documentPreview.items[id] != nil else { return }
-            let file = try Self.destination(filename: name, mimeType: mimeType)
-            destination = file
-            try data.write(to: file, options: .atomic)
-            model.fileDiagnostics.record(["source": "bridge", "result": "finished", "state": "save"])
-            model.documentPreview.complete(id: id, file: file, mimeType: mimeType)
-        } catch {
-            model.fileDiagnostics.record(["source": "bridge", "result": "failed", "state": "save", "code": (error as NSError).code])
-            model.documentPreview.fail(id: id, message: "附件保存失败：\(error.localizedDescription)")
-            removePartialFile(destination)
-        }
     }
 
     static func isPDF(mimeType: String?, filename: String) -> Bool {
@@ -224,6 +197,74 @@ final class FileDownloads: NSObject, WKDownloadDelegate {
             try FileManager.default.removeItem(at: url.deletingLastPathComponent())
         } catch {
             model.fileError = "附件临时文件清理失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+/// 每个网页附件独占一个写入器。只有校验完最后一块后，临时文件才交给阅读和分享。
+final class LocalAttachmentWriter {
+    static let blockBytes = 384 * 1024
+    enum Failure: LocalizedError {
+        case invalidBlock, tooLarge
+        var errorDescription: String? {
+            switch self {
+            case .invalidBlock: return "附件分块不完整或顺序错误，请重新下载。"
+            case .tooLarge: return "此临时附件超过 512 MiB，无法在 App 内保存。"
+            }
+        }
+    }
+
+    let name: String
+    private(set) var destination: URL?
+    private var handle: FileHandle?
+    private var total: Int?
+    private var written = 0
+    private(set) var mimeType = ""
+    private var ended = false
+    var timeout: Task<Void, Never>? { didSet { oldValue?.cancel() } }
+
+    init(name: String) { self.name = name }
+
+    @MainActor
+    func append(_ fields: [String: Any]) throws -> URL? {
+        guard !ended, let size = fields["total"] as? Int, size >= 0,
+              let offset = fields["offset"] as? Int, offset == written, offset <= size,
+              let mime = fields["mimeType"] as? String,
+              total == nil || (total == size && mime == mimeType) else { throw Failure.invalidBlock }
+        guard size <= 512 * 1024 * 1024 else { throw Failure.tooLarge }
+        let count = min(Self.blockBytes, size - offset)
+        guard let encoded = fields["data"] as? String, encoded.utf8.count == ((count + 2) / 3) * 4,
+              let bytes = Data(base64Encoded: encoded), bytes.count == count else { throw Failure.invalidBlock }
+        if total == nil {
+            total = size
+            mimeType = mime
+            let url = try FileDownloads.destination(filename: name, mimeType: mime)
+            destination = url
+            try Data().write(to: url, options: .withoutOverwriting)
+            handle = try FileHandle(forWritingTo: url)
+        }
+        guard let handle, let destination else { throw Failure.invalidBlock }
+        try handle.write(contentsOf: bytes)
+        written += count
+        guard written == size else { return nil }
+        try handle.close()
+        self.handle = nil
+        let attributes = try FileManager.default.attributesOfItem(atPath: destination.path)
+        guard (attributes[.size] as? NSNumber)?.intValue == size else { throw Failure.invalidBlock }
+        ended = true
+        timeout = nil
+        self.destination = nil
+        return destination
+    }
+
+    deinit {
+        timeout?.cancel()
+        do {
+            try handle?.close()
+        } catch { NSLog("附件关闭失败：%@", error.localizedDescription) }
+        if let destination {
+            do { try FileManager.default.removeItem(at: destination.deletingLastPathComponent()) }
+            catch { NSLog("附件缓存清理失败：%@", error.localizedDescription) }
         }
     }
 }
