@@ -87,28 +87,61 @@ final class PreviewLayoutTests: XCTestCase {
         """
         try await withProductionViewer(html) { webView in
             let word = """
-            <!doctype html><style>html,body{margin:0}.docx-wrapper{padding:30px 30px 0;display:flex;flex-direction:column;align-items:center}
-            .docx{box-sizing:border-box;flex:none;margin-bottom:30px;width:816px;height:1056px;padding:96px;overflow:hidden}</style>
+            <!doctype html><style>html,body{margin:0}.docx-wrapper{background:#aaccee;padding:30px 30px 0;display:flex;flex-direction:column;align-items:center}
+            .docx{background:#fee;box-sizing:border-box;flex:none;margin-bottom:30px;width:816px;height:1056px;padding:96px;overflow:hidden}</style>
             <div class=docx-wrapper><section class=docx><p>Word 示例</p>
-            <table style="margin-top:360px"><tr><td id=table>三、示例表格</td></tr></table>
-            <p id=last style="margin-top:136px">四、结尾</p></section></div>
+            <table style="margin-top:360px"><tr><td id=table style="background:cyan">三、示例表格</td></tr></table>
+            <p id=last style="background:lime;margin-top:136px">四、结尾</p></section></div>
             """
             _ = try await webView.callAsyncJavaScript("const d=document.querySelector('#word').contentDocument;d.open();d.write(html);d.close();", arguments: ["html": word], in: nil, contentWorld: .page)
             try await waitUntil(webView, expression: """
                 (() => {
                   const f=document.querySelector('#word'),d=f.contentDocument,m=document.querySelector('#measure');
-                  const page=d.querySelector('section'),box=f.getBoundingClientRect();
-                  if(!page || m.clientWidth!==600 || Math.abs(box.width-422)>2) return false;
-                  const scale=box.width/f.contentWindow.innerWidth, paper=page.getBoundingClientRect();
-                  const width=paper.width*scale, bottom=page.parentElement.getBoundingClientRect().bottom;
-                  if(width<390 || width>423 || Math.abs(bottom*scale-box.height)>2 || (bottom-paper.bottom)*scale<12) return false;
+                  const page=d.querySelector('section'),reader=document.querySelector('#reader').getBoundingClientRect();
+                  if(!page || m.clientWidth!==600 || Math.abs(reader.width-422)>2) return false;
+                  const paper=page.getBoundingClientRect(), gap=f.contentWindow.innerHeight-paper.bottom;
+                  if(Math.abs(paper.width-406)>2 || gap<29 || gap>32) return false;
                   return ['table','last'].every(id=>{
                     const cell=d.getElementById(id),r=cell.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2;
-                    return d.elementFromPoint(x,y)===cell && document.elementFromPoint(box.left+x*scale,box.top+y*scale)===f;
+                    return d.elementFromPoint(x,y)===cell && document.elementFromPoint(reader.left+x,reader.top+y)===f;
                   });
                 })()
                 """)
+            // Compare the painted page with the unzoomed reader, independently of the iframe's CSS units.
+            let image = try await webView.takeSnapshot(configuration: nil)
+            let attachment = XCTAttachment(image: image)
+            attachment.lifetime = .keepAlways
+            self.add(attachment)
+            try self.checkPaintedWord(image)
         }
+    }
+
+    private func checkPaintedWord(_ image: UIImage) throws {
+        let width = Int(image.size.width), height = Int(image.size.height)
+        let pixels = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
+        pixels.draw(try XCTUnwrap(image.cgImage), in: CGRect(origin: .zero, size: image.size))
+        let data = try XCTUnwrap(pixels.data).assumingMemoryBound(to: UInt8.self)
+        var paper = CGRect.null, gutter = CGRect.null, table = CGRect.null, end = CGRect.null
+        for y in 0..<height {
+            for x in 0..<width {
+                let i = 4 * (width * y + x)
+                let rect = CGRect(x: CGFloat(x), y: CGFloat(y), width: 1, height: 1)
+                switch (data[i], data[i+1], data[i+2]) {
+                case (250...255, 233...243, 233...243): paper = paper.union(rect)
+                case (165...175, 199...209, 233...243): gutter = gutter.union(rect)
+                case (0...8, 247...255, 247...255): table = table.union(rect)
+                case (0...8, 247...255, 0...8): end = end.union(rect)
+                default: break
+                }
+            }
+        }
+        print("Word snapshot: paper=\(paper) gutter=\(gutter) table=\(table) end=\(end)")
+        XCTAssertTrue((390...423).contains(paper.width) && paper.minX >= 3 && paper.maxX <= 427)
+        XCTAssertTrue(gutter.width >= 420 && gutter.maxY - paper.maxY >= 12)
+        XCTAssertTrue(table.width > 30 && end.width > 30 && end.minY > table.maxY)
+        XCTAssertTrue(paper.contains(table) && paper.contains(end))
     }
 
     func testWordPageMarginAndReadingPositionSurviveRelayout() async throws {
@@ -176,7 +209,7 @@ final class PreviewLayoutTests: XCTestCase {
             if try await webView.evaluateJavaScript(expression) as? Bool == true { return }
             try await Task.sleep(nanoseconds: 50_000_000)
         }
-        let snapshot = try await webView.evaluateJavaScript("JSON.stringify((() => {const f=document.querySelector('#word'),d=f&&f.contentDocument,p=d&&d.querySelector('#last'),r=document.querySelector('.docx-container');return {viewport:[innerWidth,innerHeight],root:r&&[r.clientWidth,r.clientHeight,r.className],frame:f&&[f.clientWidth,f.clientHeight,f.style.cssText],child:d&&[f.contentWindow.innerWidth,f.contentWindow.innerHeight,!!f.contentWindow.__musePreviewLayoutInstalled],paper:d&&d.querySelector('section')&&d.querySelector('section').getBoundingClientRect().toJSON(),last:p&&p.getBoundingClientRect().toJSON(),layout:!!window.__musePreviewLayoutInstalled,css:!!document.querySelector('#shellDockCss'),errors:window.__shellErrors};})())")
+        let snapshot = try await webView.evaluateJavaScript("JSON.stringify((() => {const f=document.querySelector('#word'),d=f&&f.contentDocument,p=d&&d.querySelector('#last'),r=document.querySelector('.docx-container');return {viewport:[innerWidth,innerHeight],root:r&&[r.clientWidth,r.clientHeight,r.className],frame:f&&[f.clientWidth,f.clientHeight,f.style.cssText,f.getBoundingClientRect().toJSON()],wrapper:p&&p.closest('.docx-wrapper')?.getBoundingClientRect().toJSON(),reader:document.querySelector('#reader')?.getBoundingClientRect().toJSON(),child:d&&[f.contentWindow.innerWidth,f.contentWindow.innerHeight,!!f.contentWindow.__musePreviewLayoutInstalled],paper:d&&d.querySelector('section')&&d.querySelector('section').getBoundingClientRect().toJSON(),last:p&&p.getBoundingClientRect().toJSON(),layout:!!window.__musePreviewLayoutInstalled,css:!!document.querySelector('#shellDockCss'),errors:window.__shellErrors};})())")
         let message = expression + "; bounds=" + String(describing: webView.bounds) + "; snapshot=" + String(describing: snapshot)
         throw NSError(domain: "PreviewLayoutTest", code: 1, userInfo: [NSLocalizedDescriptionKey: message])
     }
