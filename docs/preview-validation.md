@@ -1,8 +1,16 @@
 # 预览候选的验证与交付
 
-2026-12-13 当前交付候选：**1.1.5（115）**，提交 d2edb1828d0dce46b61fafd6f67e8c265110afd5，隔离 CI 49002808314 全部成功。IPA：[MuseShell-preview-validation-unsigned.ipa](../build/preview-validation-d2edb18/MuseShell-preview-validation-unsigned.ipa)，586263 字节，SHA256 210f5fe638338d1f05ab03ee01a1f4caa120db4d19252dd2ae7262e757b455b9。已核对 Bundle 版本/build、arm64、最低 iOS16.0、无签名；需按用户既有方式签名安装。candidate/evidence 两 ZIP 摘要均与 GitHub digest 一致，原始日志和 xcresult 均已保存；[verification.json](../build/preview-validation-d2edb18/verification.json) 记录完整交付核验。
+2026-12-14 当前交付候选为 **1.1.10（120）**，提交 `a550e2a023331339555a15dffac3782d4fa73897`。[隔离 CI 49183996097](https://github.com/shine85/muse-ios-shell/actions/runs/49183996097) 成功。已核对 [未签名 IPA](../build/preview-validation-a550e2a/MuseShell-preview-validation-unsigned.ipa) 与[验证记录](../build/preview-validation-a550e2a/verification.json)，文件 587304 字节，arm64，最低 iOS 16.0，SHA256 `d72eff0622e15df73cf25ea566cd6385ea7f47ed4210c56226507cf913692280`。两个 ZIP 的摘要均匹配 GitHub 记录。
 
-39 个唯一 XCTest 与当前源码逐项一致，失败0、跳过0；新增完整生产 WebView 的 Word 适宽与末段可达用例耗时0.600秒通过，三套原生认证及 Release 设备构建通过。前轮新增UIHosting夹具为0×0，已通过scene、显式尺寸及宿主尺寸断言修正；原Word断言保留。用户确认上一包de067fa的Word没有改善，本候选实际iPhone效果仍待验收。视频、下载正常，当前无“出错了，重试”；本轮不改这些请求链路及UA/认证。
+1.1.5 真机的 Word 阅读区高度仅 241px。1.1.6 增至 498px，截图可见表格与结尾，但纸宽仅 362px，文档高约 528px，底边仍被裁切。本次缩小纸张外侧留白，按缩放前的末页间距计算总高度，重新排版时也为网页自带滚动条的阅读区保留位置。直接点对话中的 Word 即可预览。
+
+本地 WebKit 布局 20/20，覆盖手机宽度、桌面缩放及三种滚动样式。附件桥 25/25，诊断并行首跑 9/10，短暂下载失败提示用例未捕获事件，单独重跑整套 10/10。1.1.7 与 1.1.8 的缩放测试无法通过外框换算断言，1.1.9 单次截图只出现纸张上部。1.1.10 在 5 秒内检查实际画面，要求纸张、表格、结尾、底边同时可见，并保留点击命中测试。
+
+iOS 18.5 模拟器的 41 项 XCTest 全部通过，跳过 0 项，认证回归及 Release 设备构建成功。[模拟器测试截图](../build/preview-validation-a550e2a/ios-word.png) 中 422 点阅读区内纸宽 406 点，左右各 8 点，下方留白 30 点。颜色标记仅用于测试。iOS 16.2 真机需用相同的 Muse 文档核对表格、结尾、底边及多页滚动。
+
+2026-12-13 历史交付候选：**1.1.5（115）**，提交 d2edb1828d0dce46b61fafd6f67e8c265110afd5，隔离 CI 49002808314 全部成功。IPA：[MuseShell-preview-validation-unsigned.ipa](../build/preview-validation-d2edb18/MuseShell-preview-validation-unsigned.ipa)，586263 字节，SHA256 210f5fe638338d1f05ab03ee01a1f4caa120db4d19252dd2ae7262e757b455b9。已核对 Bundle 版本/build、arm64、最低 iOS16.0、无签名；需按用户既有方式签名安装。candidate/evidence 两 ZIP 摘要均与 GitHub digest 一致，原始日志和 xcresult 均已保存；[verification.json](../build/preview-validation-d2edb18/verification.json) 记录完整交付核验。
+
+39 个唯一 XCTest 与该版本源码逐项一致，失败0、跳过0；新增完整生产 WebView 的 Word 适宽与末段可达用例耗时0.600秒通过，三套原生认证及 Release 设备构建通过。前轮新增UIHosting夹具为0×0，已通过scene、显式尺寸及宿主尺寸断言修正；原Word断言保留。用户确认上一包de067fa的Word没有改善，本候选实际iPhone效果仍待验收。视频、下载正常，当前无“出错了，重试”；本轮不改这些请求链路及UA/认证。
 
 本轮用两段生产脚本组合复现：仅带 docx-container 的父容器没有被 PreviewLayout 顶层根选择器识别，iframe 高度停在 248px；补齐识别后，旧菜单兼容 CSS 又把 iframe 强制为视口宽度，覆盖布局脚本按容器算出的 390px。现将 docx-container 纳入布局根，删除旧菜单脚本的 Word 尺寸 CSS 和子 iframe 泛化 zoom，让 PreviewLayout 统一负责预览布局。已有 Word 高度、flex 恢复和文档重写处理继续保留。
 
@@ -73,7 +81,7 @@
 `.github/workflows/preview-validation.yml` 由 `codex/preview-validation` 分支 push 或手动触发，权限为 `contents: read`，不创建 Release/tag、不修改远端文件。固定 Xcode 16.4 与 iPhone 16 / iOS 18.5 模拟器；工具链或设备缺失会明确失败，不能把现代模拟器结果当 iOS 16.2 验收。
 
 1. 执行现有三套认证 Node 回归。
-2. 执行三套共享 HTTP 夹具的原生认证回归，再由 XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 39 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
+2. 执行三套共享 HTTP 夹具的原生认证回归，再由 XcodeGen 生成项目，串行执行全部 `MuseShellTests`（当前 41 项），单测最长 60 秒，保存 `.xcresult` 与日志。模拟器使用 `PREVIEW_TEST_HOST` 编译条件，宿主不加载 Muse 官网；测试仅使用本地夹具。
 3. 不设置该条件，构建最低 iOS 16.0 的 Release arm64 设备包。
 4. 上传未签名 IPA、SHA256SUMS、构建 SHA/运行编号与测试证据，保留 14 天；任一步失败不会交付 IPA。
 
