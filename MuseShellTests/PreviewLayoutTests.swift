@@ -107,16 +107,24 @@ final class PreviewLayoutTests: XCTestCase {
                   });
                 })()
                 """)
-            // Compare the painted page with the unzoomed reader, independently of the iframe's CSS units.
-            let image = try await webView.takeSnapshot(configuration: nil)
+            // Hit testing may precede the first composited frame. Check the pixels again
+            // after a short settling period and keep the final screenshot even on failure.
+            let deadline = Date().addingTimeInterval(5)
+            var image = try await webView.takeSnapshot(configuration: nil)
+            var complete = try self.paintedWordIsComplete(image)
+            while !complete && Date() < deadline {
+                try await Task.sleep(nanoseconds: 200_000_000)
+                image = try await webView.takeSnapshot(configuration: nil)
+                complete = try self.paintedWordIsComplete(image)
+            }
             let attachment = XCTAttachment(image: image)
             attachment.lifetime = .keepAlways
             self.add(attachment)
-            try self.checkPaintedWord(image)
+            XCTAssertTrue(complete, "Word paper, table, ending or bottom margin missing from screenshot")
         }
     }
 
-    private func checkPaintedWord(_ image: UIImage) throws {
+    private func paintedWordIsComplete(_ image: UIImage) throws -> Bool {
         let width = Int(image.size.width), height = Int(image.size.height)
         let pixels = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
             bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
@@ -138,10 +146,10 @@ final class PreviewLayoutTests: XCTestCase {
             }
         }
         print("Word snapshot: paper=\(paper) gutter=\(gutter) table=\(table) end=\(end)")
-        XCTAssertTrue((390...423).contains(paper.width) && paper.minX >= 3 && paper.maxX <= 427)
-        XCTAssertTrue(gutter.width >= 420 && gutter.maxY - paper.maxY >= 12)
-        XCTAssertTrue(table.width > 30 && end.width > 30 && end.minY > table.maxY)
-        XCTAssertTrue(paper.contains(table) && paper.contains(end))
+        return (390...423).contains(paper.width) && paper.minX >= 3 && paper.maxX <= 427
+            && gutter.width >= 420 && gutter.maxY - paper.maxY >= 12
+            && table.width > 30 && end.width > 30 && end.minY > table.maxY
+            && paper.contains(table) && paper.contains(end)
     }
 
     func testWordPageMarginAndReadingPositionSurviveRelayout() async throws {
@@ -179,7 +187,7 @@ final class PreviewLayoutTests: XCTestCase {
 
     private func withProductionViewer(_ html: String, check: (WKWebView) async throws -> Void) async throws {
         let server = try LoopbackHTTPServer { _ in
-            (200, ["Content-Type": "text/html"], Data(html.utf8))
+            (200, ["Content-Type": "text/html; charset=utf-8"], Data(html.utf8))
         }
         defer { server.stop() }
         let model = WebViewModel()
