@@ -135,7 +135,7 @@ final class FileDownloadTests: XCTestCase {
         let helpers = [("display:none", "", "download"), ("visibility:hidden", "", "download"),
                        ("opacity:0", "", "download"), ("", "visibility:hidden", "download"),
                        ("visibility:visible", "visibility:hidden", "download"), ("", "opacity:0", "download"),
-                       ("", "", "")]
+                       ("", "", ""), ("", "", "下载")]
         for (anchorStyle, parentStyle, linkText) in helpers {
             _ = try await webView.evaluateJavaScript("""
             (() => {
@@ -150,6 +150,7 @@ final class FileDownloadTests: XCTestCase {
               document.body.appendChild(parent);
               anchor.click();
               parent.remove();
+              URL.revokeObjectURL(anchor.href);
               return true;
             })();
             """)
@@ -160,6 +161,10 @@ final class FileDownloadTests: XCTestCase {
             XCTAssertEqual(model.documentPreview.presentationID, item.id)
             guard case .loaded(.text(let text)) = item.state else { return XCTFail("临时下载链接应完整读取文本") }
             XCTAssertEqual(text, "生成的真实文件内容")
+            let saved = try XCTUnwrap(model.fileDiagnostics.events.last)
+            XCTAssertEqual(saved["state"] as? String, "save")
+            XCTAssertEqual(saved["result"] as? String, "finished")
+            XCTAssertNotNil(saved["timeMs"] as? Int64)
             let slots = try await webView.evaluateJavaScript("document.querySelectorAll('[data-shell-document-slot]').length") as? Int
             XCTAssertEqual(slots, 0)
             XCTAssertNil(model.fileError)

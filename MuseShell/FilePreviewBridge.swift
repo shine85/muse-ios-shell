@@ -112,11 +112,20 @@ enum FilePreviewBridge {
         active.set(url, { id:id, controller:controller, reader:null });
         sourceIDs.add(id);
         var pdf=isPDF(type,url) || isPDF(type,name);
-        // Hidden download helpers have no stable reading position in the conversation.
-        var inline=!pdf && canMount(source);
-        if(inline)mountSlot(id,source,name);
-        post({kind:'begin', id:id, name:name, mimeType:type || '', pdf:pdf,inline:inline});
-        fetch(url, {signal:controller.signal}).then(function (response) {
+        // WebKit 可能等到临时 URL 被撤销后才解析字符串。在点击期间构造请求并启动读取。
+        var transfer;
+        try { transfer = fetch(new Request(url, {signal:controller.signal})); }
+        catch (error) { transfer = Promise.reject(error); }
+        function begin() {
+          if (active.get(url)?.id !== id) return;
+          var inline=!pdf && canMount(source) && sourceURL(source)===url;
+          if(inline)mountSlot(id,source,name);
+          post({kind:'begin', id:id, name:name, mimeType:type || '', pdf:pdf,inline:inline});
+        }
+        // 脚本触发点击后可能同步移除链接，等当前调用栈结束再选择阅读位置。
+        if (source && !pdf) queueMicrotask(begin);
+        else begin();
+        transfer.then(function (response) {
           if (!response.ok) throw new Error('resource unavailable');
           return response.blob();
         }).then(function (blob) {

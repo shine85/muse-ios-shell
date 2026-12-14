@@ -115,6 +115,26 @@ test('transient fixed download failure is recorded after its toast disappears', 
   assert.ok(events.some(e=>e.source==='click' && e.result==='failed' && e.state==='download-failure'));
 });
 
+test('menu selection and the generated blob link are distinct download steps', async page => {
+  await page.evaluate(secret => {
+    const menu = document.createElement('div');
+    menu.setAttribute('role', 'menuitem');
+    menu.innerHTML = '<span>下载</span>';
+    document.body.appendChild(menu);
+    menu.firstChild.click();
+    const link = document.createElement('a');
+    link.download = secret;
+    link.href = URL.createObjectURL(new Blob(['x']));
+    link.onclick = e => e.preventDefault();
+    document.body.appendChild(link);
+    link.click();
+    URL.revokeObjectURL(link.href);
+  }, secret);
+  const events = await page.evaluate(() => window.fileEvents.filter(e => e.source === 'click'));
+  assert.deepEqual(events.map(e => e.state), ['download-action', 'local-link']);
+  assert.ok(!JSON.stringify(events).includes(secret));
+});
+
 test('media and download diagnostics survive a rewritten document', async page => {
   await page.evaluate(() => {
     document.open();

@@ -12,7 +12,7 @@ final class FilePreviewDiagnostics {
         "mime": ["word", "pdf", "sheet", "presentation", "text", "json", "html", "binary", "other", "missing"],
         "error": ["TypeError", "AbortError", "NetworkError", "SecurityError", "SyntaxError", "other"],
         "media": ["video", "audio"],
-        "state": ["loadstart", "loadedmetadata", "loadeddata", "canplay", "play", "playing", "waiting", "stalled", "suspend", "abort", "error", "emptied", "pause", "ended", "download-failure"]
+        "state": ["loadstart", "loadedmetadata", "loadeddata", "canplay", "play", "playing", "waiting", "stalled", "suspend", "abort", "error", "emptied", "pause", "ended", "download-failure", "download-action", "local-link", "http-link", "read", "decode", "save"]
     ]
 
     func record(_ event: [String: Any]) {
@@ -27,6 +27,7 @@ final class FilePreviewDiagnostics {
         for (key, range) in ["status": 0...599, "code": -100_000...100_000, "elapsedMs": 0...120_000, "readyState": 0...4, "networkState": 0...3] {
             if let value = Self.integer(event[key], range: range) { safe[key] = value }
         }
+        safe["timeMs"] = Int64(Date().timeIntervalSince1970 * 1000)
         events.append(safe)
         if events.count > 64 { events.removeFirst(events.count - 64) }
     }
@@ -132,10 +133,15 @@ final class FilePreviewDiagnostics {
           send({source:source,result:'response',status:status,mime:label,method:verb,elapsedMs:elapsed(start)});
       }
       function onClick(event){
-        var target=event.target && event.target.closest ? event.target.closest('a,button,[role=button]') : null;
+        var target=event.target && event.target.closest ? event.target.closest('a,button,[role=button],[role=menuitem]') : null;
         if(!target)return;
         if(!target.hasAttribute('download') && !/下载|download/i.test((target.getAttribute('aria-label') || '')+' '+target.textContent.slice(0,100)))return;
-        lastDownload=performance.now();send({source:'click',result:'download'});
+        var state='download-action';
+        if (target.tagName==='A' && target.hasAttribute('download')) {
+          if (/^(blob|data):$/i.test(target.protocol)) state='local-link';
+          else if (/^https?:$/i.test(target.protocol)) state='http-link';
+        }
+        lastDownload=performance.now();send({source:'click',result:'download',state:state});
       }
       var originalFetch=window.fetch;
       window.fetch=function(){

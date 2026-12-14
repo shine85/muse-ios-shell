@@ -173,8 +173,10 @@ final class FileDownloads: NSObject, WKDownloadDelegate {
             let file = try Self.destination(filename: name, mimeType: mimeType)
             destination = file
             try data.write(to: file, options: .atomic)
+            model.fileDiagnostics.record(["source": "bridge", "result": "finished", "state": "save"])
             model.documentPreview.complete(id: id, file: file, mimeType: mimeType)
         } catch {
+            model.fileDiagnostics.record(["source": "bridge", "result": "failed", "state": "save", "code": (error as NSError).code])
             model.documentPreview.fail(id: id, message: "附件保存失败：\(error.localizedDescription)")
             removePartialFile(destination)
         }

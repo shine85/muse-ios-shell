@@ -1353,17 +1353,19 @@ struct WebView: UIViewRepresentable {
                 return
             }
             if kind == "error" {
-                model.fileDiagnostics.record(["source": "bridge", "result": "failed"])
+                model.fileDiagnostics.record(["source": "bridge", "result": "failed", "state": "read"])
                 if let previewID = entry.previewID { model.pdfPreview.fail(id: previewID, message: "附件读取失败，文件可能已失效或过大。") }
                 else if let documentID = entry.documentID { model.documentPreview.fail(id: documentID, message: "附件读取失败，文件可能已失效或过大。") }
                 return
             }
             guard kind == "data", let base64 = fields["data"] as? String, base64.utf8.count <= 45 * 1024 * 1024,
                   let data = Data(base64Encoded: base64) else {
+                model.fileDiagnostics.record(["source": "bridge", "result": "failed", "state": "decode"])
                 if let previewID = entry.previewID { model.pdfPreview.fail(id: previewID, message: "附件数据无效或超过可读取大小。") }
                 else if let documentID = entry.documentID { model.documentPreview.fail(id: documentID, message: "附件数据无效或超过可读取大小。") }
                 return
             }
+            model.fileDiagnostics.record(["source": "bridge", "result": "finished", "state": "read"])
             // 已读取的 PDF 仍属于来源文档，pagehide/移除源时还需使阅读身份失效。
             fileDownloads.saveLocal(data: data, name: fields["name"] as? String ?? "附件",
                                     mimeType: fields["mimeType"] as? String ?? "", previewID: entry.previewID, documentID: entry.documentID)

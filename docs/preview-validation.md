@@ -1,12 +1,19 @@
 # 预览候选的验证与交付
 
+
+2026-12-14 下载修复候选 1.1.13（123）正在验证。1.1.12 现场抓包 `Stream-2026-12-14 20_49_21.har` 含 3 次附件下载点击（2 次 DOCX、1 次 BIN）；脱敏页面诊断记录过一次“下载文件失败”，并出现一次临时读取启动，但旧诊断没有读取/写缓存终态，无法仅凭该包断言每次失败的同一原因。真实 WebKit 复现了网页同一调用栈立即移除并 `revokeObjectURL` 的临时下载链接会读失败或被取消。桥接现在先用 `new Request(url)` 启动读取，再在微任务中决定是否原位挂载；普通 HTTP 导航仍由 WebKit 原生下载接管。诊断新增菜单动作、local/http link、read/decode/save 及毫秒时间戳，保存成功和失败可以与抓包对齐。
+
+本地验证：认证 Node 三套、版本单测 5/5、WebKit 诊断 11/11、即时撤销下载 2/2、现有桥接回归已跑到 26 项通过，最后一项导航回归单独通过；组合注入旧系统认证桥、文件诊断和文件桥，100/100 个二进制临时文件逐一校验通过。Windows 无 Xcode，Swift XCTest、Release IPA 和 iOS 16.2 真机未验证，等待隔离 macOS CI。
+
 2026-12-14 当前交付候选为 **1.1.10（120）**，提交 `a550e2a023331339555a15dffac3782d4fa73897`。[隔离 CI 49183996097](https://github.com/shine85/muse-ios-shell/actions/runs/49183996097) 成功。已核对 [未签名 IPA](../build/preview-validation-a550e2a/MuseShell-preview-validation-unsigned.ipa) 与[验证记录](../build/preview-validation-a550e2a/verification.json)，文件 587304 字节，arm64，最低 iOS 16.0，SHA256 `d72eff0622e15df73cf25ea566cd6385ea7f47ed4210c56226507cf913692280`。两个 ZIP 的摘要均匹配 GitHub 记录。
 
 1.1.5 真机的 Word 阅读区高度仅 241px。1.1.6 增至 498px，截图可见表格与结尾，但纸宽仅 362px，文档高约 528px，底边仍被裁切。本次缩小纸张外侧留白，按缩放前的末页间距计算总高度，重新排版时也为网页自带滚动条的阅读区保留位置。直接点对话中的 Word 即可预览。
 
 本地 WebKit 布局 20/20，覆盖手机宽度、桌面缩放及三种滚动样式。附件桥 25/25，诊断并行首跑 9/10，短暂下载失败提示用例未捕获事件，单独重跑整套 10/10。1.1.7 与 1.1.8 的缩放测试无法通过外框换算断言，1.1.9 单次截图只出现纸张上部。1.1.10 在 5 秒内检查实际画面，要求纸张、表格、结尾、底边同时可见，并保留点击命中测试。
 
-iOS 18.5 模拟器的 41 项 XCTest 全部通过，跳过 0 项，认证回归及 Release 设备构建成功。[模拟器测试截图](../build/preview-validation-a550e2a/ios-word.png) 中 422 点阅读区内纸宽 406 点，左右各 8 点，下方留白 30 点。颜色标记仅用于测试。iOS 16.2 真机需用相同的 Muse 文档核对表格、结尾、底边及多页滚动。
+iOS 18.5 模拟器的 41 项 XCTest 全部通过，跳过 0 项，认证回归及 Release 设备构建成功。[模拟器测试截图](../build/preview-validation-a550e2a/ios-word.png) 中 422 点阅读区内纸宽 406 点，左右各 8 点，下方留白 30 点。颜色标记仅用于测试。2026-12-14，用户确认 1.1.10（120）真机直接预览 Word 显示正常。
+
+另查 1.1.6（116）的 iOS 16.2 能耗报告。系统在 245 秒内记录 45,001 次唤醒，平均每秒 184 次，超过每秒 150 次的阈值。系统未采取终止操作。同一时段的页面诊断包含 Word 预览，但采样未定位到具体的唤醒来源。本地 WebKit 对比两个版本，在手机宽度及桌面缩放场景下，静置 5 秒内主页面最多重排 1 次、Word 子页面最多重排 3 次。该测试只统计预览脚本执行次数，1.1.10 真机唤醒频率仍未知。
 
 2026-12-13 历史交付候选：**1.1.5（115）**，提交 d2edb1828d0dce46b61fafd6f67e8c265110afd5，隔离 CI 49002808314 全部成功。IPA：[MuseShell-preview-validation-unsigned.ipa](../build/preview-validation-d2edb18/MuseShell-preview-validation-unsigned.ipa)，586263 字节，SHA256 210f5fe638338d1f05ab03ee01a1f4caa120db4d19252dd2ae7262e757b455b9。已核对 Bundle 版本/build、arm64、最低 iOS16.0、无签名；需按用户既有方式签名安装。candidate/evidence 两 ZIP 摘要均与 GitHub digest 一致，原始日志和 xcresult 均已保存；[verification.json](../build/preview-validation-d2edb18/verification.json) 记录完整交付核验。
 

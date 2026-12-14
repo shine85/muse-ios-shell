@@ -165,6 +165,31 @@ test('hidden temporary blob downloads deliver bytes through the supplemental rea
   assert.equal(await page.evaluate(id=>window.received.filter(x=>x.kind==='cancel'&&x.id===id).length,begin.id),1);
 });
 
+// The site may discard the URL before WebKit starts loading it, in the same JS turn.
+for (const hidden of [true, false]) {
+  test(`immediately revoked temporary link (hidden=${hidden}) delivers the original bytes once`, async page => {
+    await mount(page);
+    await page.evaluate(hidden => {
+      const link = document.createElement('a');
+      link.download = 'report.docx';
+      link.hidden = hidden;
+      link.textContent = '下载';
+      link.href = URL.createObjectURL(new Blob([Uint8Array.of(80, 75, 3, 4, 0, 255)]));
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(link.href);
+    }, hidden);
+    await page.waitForFunction(() => received.some(x => ['data', 'cancel', 'error'].includes(x.kind)));
+    const events = await page.evaluate(() => received.filter(x => x.kind !== 'layout'));
+    assert.deepEqual(events.map(x => x.kind), ['begin', 'data']);
+    assert.equal(events[0].inline, false);
+    assert.equal(events[0].id, events[1].id);
+    assert.deepEqual([...Buffer.from(events[1].data, 'base64')], [80, 75, 3, 4, 0, 255]);
+    assert.equal(await page.locator('[data-shell-document-slot]').count(), 0);
+  });
+}
+
 // CSS-hidden helpers still have layout rectangles; none can own an inline reader.
 for (const [label, anchorStyle, parentStyle, linkText='download'] of [
   ['hidden visibility','visibility:hidden',''],
