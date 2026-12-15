@@ -1,24 +1,41 @@
-# MuseShell — muse.ai iOS 套壳（iOS 16）
+# MuseShell
 
-把 https://muse.ai 用 WKWebView 套壳成 iOS App，最低系统 **iOS 16.0**，SwiftUI 写法。
+MuseShell 是一个独立开发的 [Muse 网页版](https://muse.ai) iOS 客户端，使用 SwiftUI 和 WKWebView，支持 **iOS 16.0 及以上**的 iPhone 和 iPad。你可以在对话里查看附件，也可以把原文件保存到「文件」App。
 
-## 结构
+[下载最新未签名 IPA](https://github.com/shine85/muse-ios-shell/releases/latest/download/MuseShell-unsigned.ipa) · [版本记录](https://github.com/shine85/muse-ios-shell/releases) · [反馈问题](https://github.com/shine85/muse-ios-shell/issues)
 
-- `project.yml` — XcodeGen 工程定义（Bundle ID `com.fei.museshell`，部署目标 16.0，未签名构建）
-- `MuseShell/` — App 源码
-  - `MuseShellApp.swift` — 入口
-  - `ContentView.swift` — 进度条 + 失败重试
-  - `WebView.swift` — WKWebView：持久 Cookie、下拉刷新、左右滑前进后退、JS 弹窗、外链跳 Safari、内联媒体播放
-  - `Info.plist` — 显示名 Muse，相机/麦克风/相册权限文案
-- `.github/workflows/build-ios.yml` — GitHub Actions 云编译：macos-15 + Xcode 16.4（镜像默认），生成未签名 IPA 并上传为 Artifact。注意：macos-14 已于 2026-11-02 退役，不要改回；部署目标仍是 iOS 16.0，换 Xcode 只换工具链、不抬最低系统
+## 安装与登录
 
-## 云编译（GitHub Actions）
+1. 下载 `MuseShell-unsigned.ipa`。安装包未签名，需用自己的证书和侧载工具签名后安装。仓库不包含签名证书或密钥。
+2. 在 App 内打开 Muse 登录页，按网页提示登录。如果第三方登录提示 `disallowed_useragent`，可改用网页提供的邮箱登录方式。Safari 的登录状态不会自动同步到 App。
+3. 点悬浮齿轮查看版本号。比如 [build-156](https://github.com/shine85/muse-ios-shell/releases/tag/build-156) 对应 App **1.1.14（124）**。前者是 GitHub 发布编号，括号内是 App 构建号。
 
-推送到 `main` 分支或在 Actions 页手动运行 **Build iOS (unsigned IPA)**，完成后在该次运行的 Artifacts 里下载 `MuseShell-unsigned-ipa`（`MuseShell-unsigned.ipa`）。
+MuseShell 使用系统 WebKit 默认的浏览器标识，并保留对旧版 iOS 的登录兼容处理。它是第三方项目，网页行为可能与 Safari 有差异。
 
-未签名 IPA 不能直接装，需用自己的证书/工具重签后侧载（如 AltStore、Sideloadly、巨魔/越狱环境按各自方式处理）。本工程不含任何证书与密钥。
+## 查看与保存附件
 
-## 本地打开（Mac）
+点对话里的附件即可预览，无需先手动保存。能确定附件位置时，App 会在原位置显示支持的文档。网页使用临时下载链接时，App 会打开独立阅读页，关闭后回到对话。
+
+| 文件类型 | 使用方式 |
+| --- | --- |
+| PDF | 上下滚动阅读多页文档，双指缩放查看细节。 |
+| Word、Excel、PowerPoint、CSV | 支持网页预览和系统快速查看（Quick Look），具体格式和排版取决于系统及文件内容。 |
+| 文本、Markdown、源码 | 支持 UTF-8 和带 BOM 的 UTF-16，只读显示。超过 32 MiB 的文本可保存原件后打开。 |
+| BIN 等无法预览的文件 | 等待下载完成，点「分享或另存」，再选「存储到文件」。 |
+
+**1.1.14 的大附件改进**
+
+网页生成的临时附件改为分块写入，解决了超过 32 MiB 就读取失败的问题，也修复了部分链接在读取前被网页释放导致的偶发失败。每个临时附件上限为 512 MiB，连续 60 秒没有新数据会超时。普通 HTTP 下载由 WebKit 处理，不受这项分块上限限制。
+
+预览使用临时缓存。需要长期保留文件时，请在关闭阅读页前完成另存。阅读和分享都结束后，App 会清理对应的临时文件。
+
+## 反馈问题
+
+遇到页面报错、预览不完整或下载失败时，点悬浮齿轮 →「页面错误（调试）」→「复制」。请记录 App 版本、iOS 版本、操作步骤、文件类型和大小，并注明失败发生在点附件、点下载还是另存时。公开反馈前请移除账号信息、私密链接和文档内容。
+
+## 从源码构建
+
+在装有 Xcode 的 Mac 上，从仓库根目录运行以下命令。
 
 ```bash
 brew install xcodegen
@@ -26,16 +43,10 @@ xcodegen generate --spec project.yml
 open MuseShell.xcodeproj
 ```
 
-在 Xcode 里选自己的 Team 后即可真机调试；仓库默认 `CODE_SIGNING_ALLOWED=NO` 是给云编译未签名包用的。
+工程默认生成未签名的设备包。真机调试时，在 Xcode 中启用签名，选择自己的 Team 和可用的 Bundle ID。
 
-## 改参数
+- [工程配置](project.yml) 定义部署目标、Bundle ID 和版本。每次构建新版本前，同时递增 `MARKETING_VERSION` 和 `CURRENT_PROJECT_VERSION`。
+- [应用入口](MuseShell/ContentView.swift) 中的 `homeURL` 指定首页。[图标脚本](Scripts/make_icon.swift) 在构建时生成图标。
+- [预览验证工作流](.github/workflows/preview-validation.yml) 在候选分支运行模拟器测试并生成未签名 IPA。[主分支工作流](.github/workflows/build-ios.yml) 构建成功后将 IPA 发布到 GitHub Releases。
 
-- 改网址：`MuseShell/ContentView.swift` 里的 `homeURL`
-- 改 Bundle ID / 版本：`project.yml`
-- 改图标：把 PNG 放进 `MuseShell/Assets.xcassets/AppIcon.appiconset/` 并在 `Contents.json` 里填 `filename`（当前为空图标集，构建只有警告、不报错；为保证经连接器推送时全是文本文件，仓库里不放二进制图标）
-
-## 说明
-
-- 官方已有 Muse iOS App（App Store）。本套壳是网页版的独立外壳，登录态走 WKWebView 持久 Cookie，和官方 App 互不共享。
-- 语音/视频、上传等网页能力依赖 muse.ai 网页端在 WKWebView 里的实际支持，装好后以真机实测为准。
-- 登录提醒：Google 官方禁止在 WKWebView 里走 OAuth（会报 `disallowed_useragent`）。若 muse.ai 用 Google 登录进不去，改用邮箱验证码登录（在壳内完成、Cookie 才能留在壳里）；在 Safari 里登录不会把登录态带回本壳。不要靠改 User-Agent 绕过，那违反 Google 条款。
+更多实现细节见 [附件预览](docs/file-preview.md) 和 [验证与交付](docs/preview-validation.md)。
