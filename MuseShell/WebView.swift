@@ -114,7 +114,7 @@ final class WebViewModel: ObservableObject {
     /// Export safe authentication metadata and attachment geometry from the same document.
     func pageErrors() async -> String {
         guard let webView else { return "网页还没加载" }
-        let script = "({auth: " + AuthDiagnostics.pageSummaryScript + ", files: " + FilePreviewDiagnostics.summaryScript + "})"
+        let script = "({auth: " + AuthDiagnostics.pageSummaryScript + ", files: " + FilePreviewDiagnostics.summaryScript + ", settings: " + SettingsPanel.summaryScript + "})"
         return await withCheckedContinuation { continuation in
             webView.evaluateJavaScript(script) { result, error in
                 let snapshot = result as? [String: Any]
@@ -127,6 +127,7 @@ final class WebViewModel: ObservableObject {
                 report["version"] = AppVersion.version
                 report["filePreviewDiagnostics"] = self.fileDiagnostics.export(snapshot: snapshot?["files"] as? String)
                 report["fileSnapshotAvailable"] = snapshot?["files"] is String && error == nil
+                report["settingsLayout"] = snapshot?["settings"] as? [String: Any] ?? ["available": false]
                 guard let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]) else {
                     continuation.resume(returning: "诊断序列化失败"); return
                 }
@@ -766,6 +767,7 @@ struct WebView: UIViewRepresentable {
         """
         let menuFixScript = WKUserScript(source: menuPointerFix, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
         config.userContentController.addUserScript(menuFixScript)
+        config.userContentController.addUserScript(WKUserScript(source: SettingsPanel.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
 
         // Capture page JS errors so a blank/dead UI on old WebKit can be diagnosed.
         let errorHook = """
