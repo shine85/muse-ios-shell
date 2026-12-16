@@ -16,7 +16,9 @@ enum SettingsPanel {
           clientHeight: el.clientHeight, scrollHeight: el.scrollHeight,
           position: getComputedStyle(el).position,
           transform: getComputedStyle(el).transform,
-          clipped: rect.left < -1 || rect.top < -1 || rect.right > innerWidth + 1 || rect.bottom > innerHeight + 1
+          translate: getComputedStyle(el).translate,
+          clipped: rect.left < -1 || rect.top < -1 || rect.right > innerWidth + 1 || rect.bottom > innerHeight + 1,
+          viewportWidth: innerWidth, viewportHeight: innerHeight
         };
       }
       const names = ['data-muse-settings','data-muse-settings-wrap','data-muse-settings-row','data-muse-settings-nav','data-muse-settings-body'];
@@ -60,7 +62,7 @@ enum SettingsPanel {
           [data-muse-settings] {
             position:fixed!important; inset:0!important; width:auto!important; height:auto!important;
             max-width:100vw!important; max-height:100dvh!important; margin:0!important;
-            transform:none!important; overflow:auto!important;
+            transform:none!important; translate:none!important; overflow:auto!important;
           }
           [data-muse-settings-wrap], [data-muse-settings-row], [data-muse-settings-nav], [data-muse-settings-body] {
             width:100%!important; min-height:0!important;

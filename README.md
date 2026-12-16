@@ -10,6 +10,8 @@ MuseShell 是一个独立开发的 [Muse 网页版](https://muse.ai) iOS 客户�
 2. 在 App 内打开 Muse 登录页，按网页提示登录。如果第三方登录提示 `disallowed_useragent`，可改用网页提供的邮箱登录方式。Safari 的登录状态不会自动同步到 App。
 3. 点悬浮齿轮查看版本号。比如 [build-156](https://github.com/shine85/muse-ios-shell/releases/tag/build-156) 对应 App **1.1.14（124）**。前者是 GitHub 发布编号，括号内是 App 构建号。
 
+当前设置窄屏布局修复候选为 **1.1.18（128）**，用于真机验收；候选包通过 Actions 的 Preview validation 工件提供，未签名且不是 GitHub Release。该候选针对设置面板使用独立 CSS `translate` 居中时移出屏幕的复现场景；此前真机报告未记录该属性，需用候选版新报告确认。“使用情况”若仍无法加载，需结合新报告核对服务端请求结果。
+
 MuseShell 使用系统 WebKit 默认的浏览器标识，并保留对旧版 iOS 的登录兼容处理。它是第三方项目，网页行为可能与 Safari 有差异。
 
 ## 查看与保存附件

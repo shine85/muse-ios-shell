@@ -80,6 +80,22 @@ const fixture = `<div role="dialog" id="dialog" style="position:fixed;inset:10% 
       }))));
     });
     await check();
+    await page.locator('#dialog').evaluate(el=>el.remove());
+    await page.setViewportSize({width:430,height:873});
+    const independentlyCentered=fixture.replace('style="position:fixed;inset:10% 0;overflow:hidden"',
+      'style="position:fixed;left:50%;top:50%;width:430px;height:873px;translate:-50% -50%;overflow:hidden"');
+    await open(independentlyCentered);
+    await page.waitForFunction(()=>{
+      const panel=document.querySelector('#dialog').getBoundingClientRect();
+      return panel.left>=-1 && panel.right<=innerWidth+1 && panel.top>=-1 && panel.bottom<=innerHeight+1 &&
+        getComputedStyle(document.querySelector('#dialog')).translate==='none';
+    },null,{timeout:1800,polling:40}).catch(async()=>{
+      throw new Error('independently translated settings overflow '+JSON.stringify(await page.evaluate(()=>({
+        viewport:[innerWidth,innerHeight],panel:(()=>{const r=document.querySelector('#dialog').getBoundingClientRect();return [r.left,r.top,r.right,r.bottom]})(),
+        translate:getComputedStyle(document.querySelector('#dialog')).translate
+      }))));
+    });
+    await check();
     const initialReport=await summarize();
     assert.ok(initialReport.visibleDialogs.length>0);
     assert.ok(initialReport.nodes.filter(node=>node.part==='data-muse-settings').every(node=>node.clipped===false));
