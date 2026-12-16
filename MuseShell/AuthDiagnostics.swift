@@ -11,9 +11,9 @@ final class AuthDiagnostics {
     private static let types: Set<String> = ["absent", "null", "string", "empty-string", "array", "object", "number", "boolean"]
     private static let labels: [String: Set<String>] = [
         "event": ["page_auth", "native_auth", "auth_bridge", "websocket", "navigation", "gateway", "handoff"],
-        "stage": ["restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "bootstrap", "return", "unknown"],
+        "stage": ["usage-settings", "restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "bootstrap", "return", "unknown"],
         "method": ["GET", "POST", "other"],
-        "route": ["muse-root", "muse-login", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "meta-bootstrap", "other", "none"],
+        "route": ["muse-root", "muse-login", "usage-settings", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "meta-bootstrap", "other", "none"],
         "mime": ["json", "html", "text", "other", "missing"],
         "format": ["object", "array", "null", "string", "number", "boolean", "invalid-json", "html", "empty", "too-large", "unavailable"],
         "csrf": types,
@@ -191,11 +191,11 @@ final class AuthDiagnostics {
     const inspect = async function(response, event) {
       event.status = response.status;
       event.redirected = response.redirected;
-      event.route = route(response.url);
+      event.route = event.stage === 'usage-settings' ? 'usage-settings' : route(response.url);
       event.mime = mime(response.headers.get('Content-Type'));
       event.result = 'response';
       send(Object.assign({}, event));
-      const inspectBody = event.stage === 'restart' || event.stage === 'start' || response.status >= 400;
+      const inspectBody = event.stage !== 'usage-settings' && (event.stage === 'restart' || event.stage === 'start' || response.status >= 400);
       if (!inspectBody) return;
       let reader;
       try {
@@ -233,15 +233,29 @@ final class AuthDiagnostics {
       send(event);
     };
     const originalFetch = window.fetch;
+    const isUsageSettingsAction = function(input, options, method) {
+      if (method !== 'POST' || !options || options.body !== '["settings"]') return false;
+      try {
+        const inputURL = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+        const url = new URL(inputURL, location.href);
+        if (url.origin !== origin || !/^\/thread\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url.pathname) || url.search || url.hash) return false;
+        const headers = new Headers(options.headers || (input instanceof Request ? input.headers : undefined));
+        return headers.has('next-action') && headers.has('next-router-state-tree') && headers.has('x-deployment-id') &&
+          (headers.get('accept') || '').toLowerCase().includes('text/x-component') &&
+          (headers.get('content-type') || '').toLowerCase() === 'text/plain;charset=utf-8';
+      } catch (_) { return false; }
+    };
     window.fetch = function() {
       const promise = originalFetch.apply(this, arguments);
       try {
         const input = arguments[0], options = arguments[1];
         const label = route(typeof input === 'string' || input instanceof URL ? input : input.url);
-        if (label === 'other') return promise;
         const method = String(options && options.method || input && input.method || 'GET').toUpperCase();
+        const usageSettings = isUsageSettingsAction(input, options, method);
+        if (label === 'other' && !usageSettings) return promise;
+        const observedLabel = usageSettings ? 'usage-settings' : label;
         const started = performance.now();
-        const base = {event:'page_auth',stage:label.replace(/^native-/,''),route:label,method:['GET','POST'].includes(method) ? method : 'other',result:'started'};
+        const base = {event:'page_auth',stage:observedLabel.replace(/^native-/,''),route:observedLabel,method:['GET','POST'].includes(method) ? method : 'other',result:'started'};
         send(Object.assign({},base));
         promise.then(function(response) { base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started))); return inspect(response, base); }, function(error) {
           base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started)));

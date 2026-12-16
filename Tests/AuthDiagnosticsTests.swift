@@ -204,6 +204,12 @@ struct AuthDiagnosticsTests {
         try require(successEvent["errorCode"] == nil, "Error codes must only be recorded for failed HTTP responses")
         let route = AuthDiagnostics.safeRoute(url)
         try require(route == "native-restart", "Known route must be a fixed label without credentials, query, or fragment")
+        let settingsURL = URL(string: "https://muse.ai/thread/123e4567-e89b-12d3-a456-426614174000")!
+        try require(AuthDiagnostics.safeRoute(settingsURL) == "other", "Thread URLs must not expose conversation identifiers in diagnostics")
+        let settingsLog = AuthDiagnostics()
+        let settingsEvent = ["event": "page_auth", "stage": "usage-settings", "route": "usage-settings", "status": 403, "mime": "json"] as [String: Any]
+        settingsLog.record(settingsEvent)
+        try require(settingsLog.events.last?["stage"] as? String == "usage-settings" && settingsLog.events.last?["route"] as? String == "usage-settings", "Settings failures must retain only their fixed diagnostic label")
         let log = AuthDiagnostics()
         log.record(event)
         try require(log.events.count == 1 && log.events[0]["status"] as? Int == 403,

@@ -16,9 +16,9 @@ async function main() {
   const server = http.createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     received.push(req.url);
-    res.writeHead(req.url.startsWith('/api/hatch/token') ? 401 : 201, {'Content-Type':'application/json'});
+    res.writeHead(req.url.startsWith('/api/hatch/token') ? 401 : req.url.startsWith('/thread/') ? 403 : 201, {'Content-Type':'application/json'});
     const tokenError = Buffer.concat(chunks).toString() === 'unknown-code' ? 'forbidden' : 'hatch_vm_auth_no_match';
-    res.end(JSON.stringify(req.url.startsWith('/api/hatch/token') ? {code:tokenError,private:secret} : {csrf_token:secret,private:secret}));
+    res.end(JSON.stringify(req.url.startsWith('/api/hatch/token') ? {code:tokenError,private:secret} : req.url.startsWith('/thread/') ? {error:secret,private:secret} : {csrf_token:secret,private:secret}));
   });
   server.on('upgrade', (req, socket) => {
     const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
@@ -56,6 +56,16 @@ async function main() {
     await settle();
     assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.result==='started'),'Token request start must be visible');
     assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.status===401 && e.errorCode==='hatch_vm_auth_no_match' && Number.isInteger(e.elapsedMs)),'Token HTTP failure, safe error code and duration must be visible');
+    const settingsHeaders = {Accept:'text/x-component','Content-Type':'text/plain;charset=UTF-8','next-action':'private-action-id','next-router-state-tree':'private-router-state','x-deployment-id':'private-deployment'};
+    const settingsResponse = await context.fetch(origin+'/thread/123e4567-e89b-12d3-a456-426614174000',{method:'POST',headers:settingsHeaders,body:'["settings"]'});
+    assert.equal(settingsResponse.status,403);
+    await settle();
+    assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='usage-settings' && e.route==='usage-settings' && e.method==='POST' && e.status===403 && e.mime==='json' && Number.isInteger(e.elapsedMs)),'Settings Server Action HTTP failure must be diagnosable by fixed route and status');
+    assert.ok(!JSON.stringify(events).includes(secret) && !JSON.stringify(events).includes('private-action-id') && !JSON.stringify(events).includes('private-router-state') && !JSON.stringify(events).includes('private-deployment'),'Settings diagnostics must omit response values and Server Action identifiers');
+    assert.ok(!JSON.stringify(events).includes('123e4567-e89b-12d3-a456-426614174000'),'Settings diagnostics must omit the conversation identifier');
+    await context.fetch(origin+'/thread/123e4567-e89b-12d3-a456-426614174000',{method:'POST',headers:settingsHeaders,body:'["other"]'});
+    await settle();
+    assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length,2,'Only the exact settings action may receive the usage diagnostic label');
     await context.fetch(origin+'/api/hatch/token',{method:'POST',body:'unknown-code'});
     await settle();
     const unverified=events.find(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.status===401 && e.errorCode==='forbidden');
@@ -71,7 +81,7 @@ async function main() {
     assert.ok(events.some(e=>e.event==='websocket' && e.result==='opened'),'Real WebSocket open must be visible');
     assert.ok(events.some(e=>e.event==='websocket' && e.result==='closed' && e.code===1000),'Real WebSocket close must be visible');
     assert.ok(!JSON.stringify(events).includes(secret),'No body, URL query, WebSocket message or error string may enter events');
-    console.log('PASS: production observer order, token HTTP failure/timing, split Gateway and real WebSocket lifecycle remain private');
+    console.log('PASS: production observer order, settings 403 classification, token failure/timing, and private diagnostics');
   } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>clearTimeout(timeout));

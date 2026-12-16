@@ -39,6 +39,7 @@ jobs:
       - name: Verify legacy authentication fetch contracts
         run: |
           node Tests/legacy-auth-fetch.test.cjs
+          node Tests/legacy-settings-fetch.test.cjs
           node Tests/session-diagnostics.test.cjs
           node Tests/legacy-wake-fetch.test.cjs
 
