@@ -10,7 +10,7 @@
 
 - App 使用 `WKWebView` 加载 `https://muse.ai`，保留 WebKit 实际生成的 User-Agent；没有把它改写为 Safari，也不声称 WKWebView 等同于 Safari。
 - App 注入本地脚本适配手机布局，并在用户主动点击附件时使用 Muse 网页原本的附件流程，在本机临时缓存并只读预览；不会把附件上传到第三方转换服务。
-- 为兼容 iOS 16.0–16.3 的旧 WebKit 登录流程，App 有一个受限桥接：只将代码白名单内的同源认证及会话唤醒 POST 交由 `URLSession` 发送，并从当前 WebKit Cookie 存储读取匹配 Cookie，同时转发页面 UA、Origin、Referer 及代码允许的认证字段。设置用量请求不在白名单内，仍由页面 WebKit 发出；抓包中该 Next Server Action 曾发往 `/thread/<会话>`，也曾发往站点根路径 `/`。App 未通过原生网络层重放该请求，也未补造 `Sec-Fetch-*`。
+- 为兼容 iOS 16.0–16.3 的旧 WebKit 登录流程，App 有一个受限桥接：只将代码白名单内的同源认证及会话唤醒 POST 交由 `URLSession` 发送，并从当前 WebKit Cookie 存储读取匹配 Cookie，同时转发页面 UA、Origin、Referer 及代码允许的认证字段。1.1.22（132）候选在 iOS 16.0–16.3 对精确的设置用量 Server Action 增加了受限兼容路径：仅匹配同源根路径或 `/thread/<会话>`、正文 `["settings"]`、Next Server Action 必需请求头的 POST，沿用当前 WebKit UA、Cookie、Action 与路由状态，由原生请求补齐 `Sec-Fetch-*`。普通根路径 POST 仍由网页发送；该候选尚未在 iPhone 真机确认是否解除 403。
 - 用户在 iOS 16 上无法通过 Safari 完成 Muse 登录，因此“改用 Safari”目前不是可执行的解决办法。我们希望得到 Muse 对 iOS 16 用户的正式建议。
 
 ### 观察到的问题
@@ -37,7 +37,7 @@ Hello, we maintain MuseShell, a personal third-party iOS client, and want to use
 
 - The app loads `https://muse.ai` in `WKWebView` and keeps WebKit's generated User-Agent. It does not rewrite the UA to claim Safari or represent WKWebView as Safari.
 - It injects local scripts for mobile layout and, only after a user taps an attachment, follows the website's existing attachment flow to temporary local caching and read-only preview. Files are not uploaded to third-party conversion services.
-- For the legacy login flow on iOS 16.0–16.3, the app has a restricted bridge that sends only allowlisted same-origin authentication and session-wake POST requests through `URLSession`. It reads matching cookies from the active WebKit cookie store and forwards the page UA, Origin, Referer, and permitted authentication fields. The usage-settings request is not allowlisted: it remains a page WebKit request. Captures showed the Next Server Action at both `/thread/<conversation>` and `/`. The app does not replay it natively or synthesize `Sec-Fetch-*` headers.
+- For the legacy login flow on iOS 16.0–16.3, the app has a restricted bridge that sends only allowlisted same-origin authentication and session-wake POST requests through `URLSession`. It reads matching cookies from the active WebKit cookie store and forwards the page UA, Origin, Referer, and permitted authentication fields. Candidate 1.1.22 (132) adds a restricted compatibility path on iOS 16.0–16.3 for only the same-origin root or `/thread/<conversation>` POST whose body is `["settings"]` and carries the required Next Server Action headers. It keeps the current WebKit UA, cookies, action, and router state, while the native request supplies `Sec-Fetch-*`; ordinary root POSTs remain in page WebKit. The candidate still needs iPhone validation to determine whether the 403 is removed.
 - The user cannot complete Muse login in Safari on iOS 16, so “use Safari instead” is not a workable answer for this user. We need Muse's supported recommendation for iOS 16.
 
 ### Observed issue

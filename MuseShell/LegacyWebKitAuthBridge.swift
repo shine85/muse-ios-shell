@@ -15,6 +15,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         "/api/hatch/token", "/api/auth/check", "/api/auth/save-account",
         "/api/hatch/stateful-sharing", "/api/hatch/vm/wake"
     ]
+    private static let settingsBody = Data("[\"settings\"]".utf8)
     static var isNeeded: Bool {
         #if os(iOS) && !LEGACY_AUTH_FETCH_DISABLED
         if #available(iOS 16.4, *) { return false }
@@ -34,7 +35,8 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
     private static let headerNames: Set<String> = [
         "accept", "accept-language", "content-type", "cache-control", "pragma",
         "x-hatch-csrf-token", "x-hatch-waterfall-id", "x-hatch-caa-reg-entry-point",
-        "x-hatch-activation-source", "x-hatch-auth-check-id", "x-hatch-session-refreshed"
+        "x-hatch-activation-source", "x-hatch-auth-check-id", "x-hatch-session-refreshed",
+        "next-action", "next-router-state-tree", "x-deployment-id"
     ]
 
     init(diagnostics: AuthDiagnostics? = nil) {
@@ -98,14 +100,28 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         guard jobs.count < 16 else { reject("queue-limit"); return }
         guard let urlText = body["url"] as? String, let url = URL(string: urlText),
               Self.sameOrigin(url), url.user == nil, url.password == nil,
-              Self.routes.contains(url.path), URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath == url.path,
-              url.query == nil, url.fragment == nil else { reject("route"); return }
+              URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath == url.path,
+              url.query == nil, url.fragment == nil,
+              Self.routes.contains(url.path) || Self.isSettingsPath(url) else { reject("route"); return }
         guard body["method"] as? String == "POST" else { reject("method"); return }
         guard let credentials = body["credentials"] as? String, ["same-origin", "include", "omit"].contains(credentials) else { reject("options"); return }
         guard let headers = body["headers"] as? [String: String], headers.count <= 24,
               headers.allSatisfy({ Self.headerNames.contains($0.key.lowercased()) && $0.value.utf8.count <= 8192 && !$0.value.contains("\r") && !$0.value.contains("\n") }) else { reject("headers"); return }
+        if Self.isSettingsPath(url) {
+            var normalized: [String: String] = [:]
+            for (name, value) in headers {
+                let key = name.lowercased()
+                guard normalized[key] == nil else { reject("headers"); return }
+                normalized[key] = value
+            }
+            guard normalized["next-action"] != nil, normalized["next-router-state-tree"] != nil,
+                  normalized["x-deployment-id"] != nil,
+                  normalized["accept"]?.lowercased().contains("text/x-component") == true,
+                  normalized["content-type"]?.lowercased() == "text/plain;charset=utf-8" else { reject("headers"); return }
+        }
         guard let encoded = body["body"] as? String, encoded.utf8.count <= Self.requestLimit * 4 / 3 + 4,
               let bytes = Data(base64Encoded: encoded), bytes.count <= Self.requestLimit else { reject("body"); return }
+        if Self.isSettingsPath(url), bytes != Self.settingsBody { reject("body"); return }
         let currentGeneration = generation
         let started = ProcessInfo.processInfo.systemUptime
         trace(url, result: "started")
@@ -122,7 +138,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
                 request.allHTTPHeaderFields = headers
                 request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
                 request.setValue(Self.origin.absoluteString, forHTTPHeaderField: "Origin")
-                request.setValue(Self.origin.absoluteString + "/", forHTTPHeaderField: "Referer")
+                request.setValue(Self.isSettingsPath(url) ? url.absoluteString : Self.origin.absoluteString + "/", forHTTPHeaderField: "Referer")
                 request.setValue("empty", forHTTPHeaderField: "Sec-Fetch-Dest")
                 request.setValue("cors", forHTTPHeaderField: "Sec-Fetch-Mode")
                 request.setValue("same-origin", forHTTPHeaderField: "Sec-Fetch-Site")
@@ -188,6 +204,11 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         }
     }
 
+    private static func isSettingsPath(_ url: URL) -> Bool {
+        guard url.path == "/" || url.path.range(of: #"^/thread/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) != nil else { return false }
+        return url.query == nil && url.fragment == nil
+    }
+
     private static func sameOrigin(_ url: URL?) -> Bool {
         guard let url else { return false }
         return url.scheme == origin.scheme && url.host == origin.host && (url.port ?? 443) == (origin.port ?? 443)
@@ -229,6 +250,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
     (function() {
       var origin = __LEGACY_AUTH_ORIGIN__;
       var routes = new Set(__LEGACY_AUTH_ROUTES__);
+      var settingsEnabled = true;
       if (window !== window.top || location.origin !== origin) return;
       var originalFetch = window.fetch;
       var handler = window.webkit.messageHandlers.shellAuthFetch;
@@ -254,12 +276,16 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         return response;
       }
       window.fetch = function(input, init) {
+        var fetchThis = this, fetchArguments = arguments;
         var url, method;
         try {
           url = new URL(input instanceof Request ? input.url : String(input), location.href);
           method = String(init && init.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
         } catch (error) { return originalFetch.apply(this, arguments); }
-        if (url.origin !== origin || !routes.has(url.pathname) || method !== 'POST') return originalFetch.apply(this, arguments);
+        var settingsCandidate = settingsEnabled && method === 'POST' && url.origin === origin &&
+          (url.pathname === '/' || /^\/thread\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url.pathname)) &&
+          !url.search && !url.hash && !(init && typeof init.body === 'string' && init.body !== '["settings"]');
+        if (url.origin !== origin || ((!routes.has(url.pathname)) && !settingsCandidate) || method !== 'POST') return originalFetch.apply(this, arguments);
         var request;
         try {
           if (url.username || url.password || url.search || url.hash || url.pathname.indexOf('%') !== -1) throw new TypeError('Unsupported authentication URL');
@@ -267,6 +293,10 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
           request = new Request(input, init);
           if (!['cors','same-origin'].includes(request.mode) || request.redirect !== 'follow' || request.integrity || request.keepalive) throw new TypeError('Unsupported authentication fetch options');
         } catch (error) { return Promise.reject(error); }
+        if (settingsCandidate && !(request.headers.has('next-action') && request.headers.has('next-router-state-tree') && request.headers.has('x-deployment-id') &&
+          (request.headers.get('accept') || '').toLowerCase().indexOf('text/x-component') !== -1 &&
+          (request.headers.get('content-type') || '').toLowerCase() === 'text/plain;charset=utf-8')) settingsCandidate = false;
+        if (!routes.has(url.pathname) && !settingsCandidate) return originalFetch.apply(this, arguments);
         if (request.signal.aborted) return Promise.reject(abortError());
         var id = uuid();
         return new Promise(function(resolve, reject) {
@@ -283,6 +313,12 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
           }
           request.signal.addEventListener('abort', cancel, {once:true});
           async function readBody() {
+            if (settingsCandidate && !(init && typeof init.body === 'string')) {
+              var probe = request.clone();
+              var probeBytes = new Uint8Array(await probe.arrayBuffer()), probeText = '';
+              for (var probeAt = 0; probeAt < probeBytes.length; probeAt += 8192) probeText += String.fromCharCode.apply(null, probeBytes.subarray(probeAt, probeAt + 8192));
+              if (probeText !== '["settings"]') return null;
+            }
             if (!request.body || typeof request.body.getReader !== 'function') return request.arrayBuffer();
             reader = request.body.getReader();
             var chunks = [], length = 0;
@@ -302,14 +338,16 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
           }
           readBody().then(function(buffer) {
             if (settled) return;
+            if (buffer === null) return originalFetch.apply(fetchThis, fetchArguments).then(function(response) { finish(null, response); return null; });
             if (buffer.byteLength > 262144) throw new TypeError('Authentication request is too large');
             var bytes = new Uint8Array(buffer), text = '';
             for (var at = 0; at < bytes.length; at += 8192) text += String.fromCharCode.apply(null, bytes.subarray(at, at + 8192));
             var headers = {}; request.headers.forEach(function(value,name) { headers[name] = value; });
+            if (settingsCandidate && text !== '["settings"]') return originalFetch.apply(fetchThis, fetchArguments).then(function(response) { finish(null, response); return null; });
             sent = true;
             return handler.postMessage({action:'fetch',id:id,url:url.href,method:'POST',credentials:request.credentials,headers:headers,body:btoa(text)});
           }).then(function(result) {
-            if (settled) return;
+            if (settled || !result) return;
             var decoded = atob(result.body), data = new Uint8Array(decoded.length);
             for (var i = 0; i < decoded.length; i++) data[i] = decoded.charCodeAt(i);
             var empty = [204,205,304].includes(result.status);
