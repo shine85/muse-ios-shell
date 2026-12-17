@@ -10,7 +10,7 @@ MuseShell 是一个独立开发的 [Muse 网页版](https://muse.ai) iOS 客户�
 2. 在 App 内打开 Muse 登录页，按网页提示登录。如果第三方登录提示 `disallowed_useragent`，可改用网页提供的邮箱登录方式。Safari 的登录状态不会自动同步到 App。
 3. 点悬浮齿轮查看版本号。比如 [build-156](https://github.com/shine85/muse-ios-shell/releases/tag/build-156) 对应 App **1.1.14（124）**。前者是 GitHub 发布编号，括号内是 App 构建号。
 
-当前候选版本为 **1.1.22（132）**。它在 iOS 16.0–16.3 的旧 WebKit 兼容桥中增加了一个严格白名单：仅当同源 `POST` 的路径是 `/` 或 `/thread/<会话>`、正文恰好为 `["settings"]`，并且包含 Next Server Action 必需请求头时，才由原生桥发送并补齐 WebKit 不会产生的 `Sec-Fetch-Site`、`Sec-Fetch-Mode` 和 `Sec-Fetch-Dest`；认证 Cookie、页面真实 UA、Action 和路由状态仍来自当前网页。普通根路径 POST、非精确正文和缺少这些请求头的请求继续由网页发送。该改动是兼容候选，不等于 Muse 官方接口授权；本地回归已验证传输选择和请求元数据，仍需在 iPhone 真机上确认使用情况是否恢复。
+当前候选版本为 **1.1.23（133）**。除在 iOS 16.0–16.3 的旧 WebKit 兼容桥中严格识别同源 Muse Next Server Action 设置请求外，还覆盖 `fetch(Request)` 形式：需同时满足根路径或 `/thread/<会话>`、POST、正文精确为 `["settings"]`，以及 Next action/router/deployment 请求头；仅该请求由原生桥发送并补齐 WebKit 缺失的 `Sec-Fetch-*` 元数据。页面后续替换 `fetch` 时，诊断观察器仍只让该精确动作走兼容桥，其他请求继续走页面自己的 fetch。认证 Cookie 和真实 WebKit UA 保持原样。它仍是兼容候选，不代表 Muse 官方接口授权；自动回归验证了客户端派发和诊断，Muse 服务端是否接受仍需在 iPhone 上确认。
 
 MuseShell 使用系统 WebKit 默认的浏览器标识，并保留对旧版 iOS 的登录兼容处理。它是第三方项目，网页行为可能与 Safari 有差异。
 

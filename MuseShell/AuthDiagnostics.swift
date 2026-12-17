@@ -236,41 +236,57 @@ final class AuthDiagnostics {
     const installFetchObserver = function() {
       const currentFetch = window.fetch;
       if (currentFetch === diagnosticFetch) return;
-      const previousFetch = currentFetch;
+      const compatibilityFetch = window.__shellCompatibilityFetch;
+      const canUseSettingsBridge = typeof compatibilityFetch === 'function' && currentFetch !== compatibilityFetch;
+      const pageFetch = currentFetch;
       diagnosticFetch = function() {
-        const promise = previousFetch.apply(this, arguments);
-        try {
-          const input = arguments[0], options = arguments[1];
-          const label = route(typeof input === 'string' || input instanceof URL ? input : input.url);
-          const method = String(options && options.method || input && input.method || 'GET').toUpperCase();
-          const usageSettings = isUsageSettingsAction(input, options, method);
-          if (label === 'other' && !usageSettings) return promise;
-          const observedLabel = usageSettings ? 'usage-settings' : label;
-          const started = performance.now();
-          const base = {event:'page_auth',stage:observedLabel.replace(/^native-/,''),route:observedLabel,method:['GET','POST'].includes(method) ? method : 'other',result:'started'};
-          send(Object.assign({},base));
-          promise.then(function(response) { base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started))); return inspect(response, base); }, function(error) {
-            base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started)));
-            base.result = 'network-error';
-            base.error = error && ['TypeError','AbortError','NetworkError','SecurityError','SyntaxError'].includes(error.name) ? error.name : 'other';
-            send(base);
-          }).catch(function() {});
-        } catch (_) {}
-        return promise;
+        const receiver = this, args = arguments;
+        const input = args[0], options = args[1];
+        const method = String(options && options.method || input && input.method || 'GET').toUpperCase();
+        const started = performance.now();
+        const dispatch = function(usageSettings) {
+          const promise = canUseSettingsBridge && usageSettings
+            ? compatibilityFetch.apply(receiver, args)
+            : pageFetch.apply(receiver, args);
+          try {
+            const label = route(typeof input === 'string' || input instanceof URL ? input : input.url);
+            if (label === 'other' && !usageSettings) return promise;
+            const observedLabel = usageSettings ? 'usage-settings' : label;
+            const base = {event:'page_auth',stage:observedLabel.replace(/^native-/,''),route:observedLabel,method:['GET','POST'].includes(method) ? method : 'other',result:'started'};
+            send(Object.assign({},base));
+            promise.then(function(response) { base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started))); return inspect(response, base); }, function(error) {
+              base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started)));
+              base.result = 'network-error';
+              base.error = error && ['TypeError','AbortError','NetworkError','SecurityError','SyntaxError'].includes(error.name) ? error.name : 'other';
+              send(base);
+            }).catch(function() {});
+          } catch (_) {}
+          return promise;
+        };
+        const candidate = isUsageSettingsAction(input, options, method);
+        if (candidate && typeof candidate.then === 'function') {
+          return candidate.then(dispatch, function() { return dispatch(false); });
+        }
+        return dispatch(candidate);
       };
       window.fetch = diagnosticFetch;
       window.__shellDiagnosticFetch = diagnosticFetch;
     };
     const isUsageSettingsAction = function(input, options, method) {
-      if (method !== 'POST' || !options || options.body !== '["settings"]') return false;
+      if (method !== 'POST') return false;
       try {
-        const inputURL = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
+        const isRequest = input instanceof Request;
+        if ((!options && !isRequest) || (options && Object.prototype.hasOwnProperty.call(options, 'body') && options.body !== '["settings"]') || (isRequest && options && options.body !== undefined)) return false;
+        const inputURL = isRequest ? input.url : input instanceof URL ? input.href : String(input);
         const url = new URL(inputURL, location.href);
         if (url.origin !== origin || !(url.pathname === '/' || /^\/thread\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url.pathname)) || url.search || url.hash) return false;
-        const headers = new Headers(options.headers || (input instanceof Request ? input.headers : undefined));
-        return headers.has('next-action') && headers.has('next-router-state-tree') && headers.has('x-deployment-id') &&
+        const headers = new Headers(options && options.headers || (isRequest ? input.headers : undefined));
+        if (!(headers.has('next-action') && headers.has('next-router-state-tree') && headers.has('x-deployment-id') &&
           (headers.get('accept') || '').toLowerCase().includes('text/x-component') &&
-          (headers.get('content-type') || '').toLowerCase() === 'text/plain;charset=utf-8';
+          (headers.get('content-type') || '').toLowerCase() === 'text/plain;charset=utf-8')) return false;
+        if (!isRequest) return options && options.body === '["settings"]';
+        if (input.bodyUsed) return false;
+        return input.clone().text().then(function(body) { return body === '["settings"]'; });
       } catch (_) { return false; }
     };
     installFetchObserver();

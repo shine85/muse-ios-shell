@@ -30,14 +30,17 @@ async function main() {
   });
   await new Promise(resolve => server.listen(0,'127.0.0.1',resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
+  const nativeFetch = fetch;
   const events = [];
   const bridgeSource = read('LegacyWebKitAuthBridge.swift');
   const routes = [...bridgeSource.split('static let routes: Set<String> = [')[1].split(']')[0].matchAll(/"([^"]+)"/g)].map(match=>match[1]);
   const documentListeners = new Map();
+  let bridgeCalls = 0;
   const context = {Request,Response,Headers,URL,AbortController,DOMException,Uint8Array,TextDecoder,WebSocket,Proxy,Reflect,btoa,atob,performance,setTimeout,clearTimeout,
     location:new URL(origin+'/'),fetch,document:{addEventListener(type,listener){documentListeners.set(type,listener);}},console:{error(){}},webkit:{messageHandlers:{
       shellAuthDiagnostic:{postMessage(event){events.push(event);}},
       shellAuthFetch:{async postMessage(message){
+        bridgeCalls += 1;
         const response = await fetch(message.url,{method:'POST',headers:message.headers,body:Buffer.from(message.body,'base64')});
         return {status:response.status,statusText:response.statusText,url:message.url,headers:[...response.headers],body:Buffer.from(await response.arrayBuffer()).toString('base64')};
       }}
@@ -46,7 +49,11 @@ async function main() {
   const observer = '(function(origin){'+embedded(read('AuthDiagnostics.swift'),'private static let pageObserver')+'})('+JSON.stringify(origin)+');';
   const bridge = embedded(bridgeSource,'static let fetchScript').replace('__LEGACY_AUTH_ORIGIN__',JSON.stringify(origin)).replace('__LEGACY_AUTH_ROUTES__',JSON.stringify(routes));
   const webView = read('WebView.swift');
-  const observerFirst = webView.indexOf('source: AuthDiagnostics.pageScript') < webView.indexOf('source: LegacyWebKitAuthBridge.pageScript');
+  const observerInstall = webView.indexOf('config.userContentController.addUserScript(authScript)');
+  const bridgeInstall = webView.indexOf('config.userContentController.addUserScript(WKUserScript(source: LegacyWebKitAuthBridge.pageScript');
+  assert.notEqual(observerInstall, -1, 'The production auth observer installation must be located');
+  assert.notEqual(bridgeInstall, -1, 'The production compatibility bridge installation must be located');
+  const observerFirst = observerInstall < bridgeInstall;
   for (const script of observerFirst ? [observer,bridge] : [bridge,observer]) vm.runInContext(script,context);
   const settle = () => new Promise(resolve=>setTimeout(resolve,30));
   try {
@@ -80,7 +87,10 @@ async function main() {
     assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length,beforeRootSettings+2,'Unrelated root Server Actions must not be labeled as usage settings');
     assert.ok(!JSON.stringify(events).includes('private-action-id') && !JSON.stringify(events).includes('private-router-state') && !JSON.stringify(events).includes('private-deployment'),'Root-route settings diagnostics must omit Server Action identifiers');
     const previousSettingsEvents=events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length;
-    context.fetch=fetch;
+    const bridgeCallsBeforeReplacement=bridgeCalls;
+    const settingsResponsesBeforeReplacement=events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings' && e.status===403).length;
+    let replacementFetchCalls=0;
+    context.fetch=function(input,options){replacementFetchCalls++;return nativeFetch.call(this,input,options);};
     const reinstallOnPointerDown=documentListeners.get('pointerdown');
     assert.equal(typeof reinstallOnPointerDown,'function','The observer must reinstall before a user click reaches the settings control');
     reinstallOnPointerDown();
@@ -88,8 +98,25 @@ async function main() {
     const requestCountBeforeReattachedFetch=received.length;
     await context.fetch(origin+'/thread/123e4567-e89b-12d3-a456-426614174000',{method:'POST',headers:settingsHeaders,body:'["settings"]'});
     assert.equal(received.length,requestCountBeforeReattachedFetch+1,'Reattaching the observer must not send a request twice');
+    assert.equal(bridgeCalls,bridgeCallsBeforeReplacement+1,'A settings request after fetch replacement must still use the legacy WebKit compatibility bridge');
+    assert.equal(replacementFetchCalls,0,'A bridged settings request must not also call the page replacement transport');
     await settle();
     assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length,previousSettingsEvents+2,'A settings request after page replacement must be captured');
+    const requestSettings=new Request(origin+'/thread/123e4567-e89b-12d3-a456-426614174000',{method:'POST',headers:settingsHeaders,body:'["settings"]'});
+    const requestSettingsResponse=await context.fetch(requestSettings);
+    assert.equal(requestSettingsResponse.status,403);
+    assert.equal(bridgeCalls,bridgeCallsBeforeReplacement+2,'A settings Request object must also use the compatibility bridge');
+    assert.equal(replacementFetchCalls,0,'A settings Request object must not fall through to the replacement page fetch');
+    await settle();
+    assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings' && e.status===403).length,settingsResponsesBeforeReplacement+2,'Both replacement-fetch settings responses must be observed');
+    const requestsBeforeUnrelatedReplacementFetch=received.length;
+    await context.fetch(origin+'/unrelated',{method:'POST',body:'ordinary'});
+    assert.equal(received.length,requestsBeforeUnrelatedReplacementFetch+1,'An unrelated request after replacement must be sent exactly once');
+    assert.equal(replacementFetchCalls,1,'Unrelated requests must remain on the page replacement fetch');
+    const invalidSettingsRequest=new Request(origin+'/thread/123e4567-e89b-12d3-a456-426614174000',{method:'POST',headers:settingsHeaders,body:'["other"]'});
+    await context.fetch(invalidSettingsRequest);
+    assert.equal(bridgeCalls,bridgeCallsBeforeReplacement+2,'A non-settings Request body must not enter the native bridge');
+    assert.equal(replacementFetchCalls,2,'A non-settings Request body must keep the page replacement fetch');
     await context.fetch(origin+'/api/hatch/token',{method:'POST',body:'unknown-code'});
     await settle();
     const unverified=events.find(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.status===401 && e.errorCode==='forbidden');
