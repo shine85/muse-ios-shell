@@ -1,43 +1,57 @@
 # Muse 官方咨询草稿（尚未发送）
 
-供项目维护者通过已确认的官方渠道发送；草稿不含账号信息，也不自动发送。以下说明如实描述当前技术行为，不能只说“普通浏览器访问”而省略兼容桥。
+供项目维护者通过 Muse 网站内可见的官方支持入口发送。草稿不包含账号、Cookie、令牌、会话标识、HAR 或用户附件；不会自动发送。发送前请由账号持有人登录 Muse 官方网站，在其当前提供的支持入口提交。
 
 ## 中文草稿
 
-您好，我们维护一个第三方 iOS 客户端项目，希望核实官方允许的访问与登录方式，并按要求调整。以下是截至 2026-12-14 的本地候选方案。
+您好，我们维护一个供个人使用的第三方 iOS 客户端 MuseShell，希望按 Muse 允许的方式访问服务。请明确告知受支持的客户端方式与以下请求的处理建议。
 
-- 使用 WKWebView 打开 Muse 官方网页，注入本地脚本进行手机布局适配、附件点击与原位预览；没有自动批量发送消息或采集账号数据的功能。
-- 当前使用的 1.1.10（120）在主窗口和弹窗固定声明 iPhone / iOS 17 / Safari 17。本地候选 1.1.11（121）改用 WebKit 默认 UA，认证兼容桥从 WebKit 隔离环境读取主框架 UA，独立原生客户端使用 URLSession 默认身份。候选尚未进行原生构建验证。
-- 当前主 WebView 提供网页登录。针对 iOS 16.0–16.3 的兼容桥会把限定同源认证/会话唤醒 POST 交给 URLSession，使用 WebView Cookie 数据存储同步会话，并设置页面 UA、Origin、Referer 和部分 Sec-Fetch 请求头。代码中另有 AuthClient / LoginView 原生认证实现；目前未发现应用界面创建 LoginView 的调用点。
-- 用户主动打开已有附件时，沿原 WebKit 下载链获取内容，自动缓存在 App 私有临时目录，使用 PDFKit/Quick Look 或只读文本在 App 内显示；不发给第三方文档转换服务。
+### 客户端与兼容行为
 
-请帮助确认：
+- App 使用 `WKWebView` 加载 `https://muse.ai`，保留 WebKit 实际生成的 User-Agent；没有把它改写为 Safari，也不声称 WKWebView 等同于 Safari。
+- App 注入本地脚本适配手机布局，并在用户主动点击附件时使用 Muse 网页原本的附件流程，在本机临时缓存并只读预览；不会把附件上传到第三方转换服务。
+- 为兼容 iOS 16.0–16.3 的旧 WebKit 登录流程，App 有一个受限桥接：只将代码白名单内的同源认证及会话唤醒 POST 交由 `URLSession` 发送，并从当前 WebKit Cookie 存储读取匹配 Cookie，同时转发页面 UA、Origin、Referer 及代码允许的认证字段。设置用量请求 `/thread/<会话>` 不在白名单内，仍由页面 WebKit 发出；App 未通过原生网络层重放该请求，也未补造 `Sec-Fetch-*`。
+- 用户在 iOS 16 上无法通过 Safari 完成 Muse 登录，因此“改用 Safari”目前不是可执行的解决办法。我们希望得到 Muse 对 iOS 16 用户的正式建议。
 
-1. 是否允许第三方 WKWebView 客户端及上述布局/附件脚本？是否需要事先批准或客户端标识？
-2. 上述旧 WebKit POST 转发、请求头设置和 Cookie 同步是否允许？哪些步骤应删除或改用官方认可方式？
-3. 是否要求使用设备真实 WebKit UA，或有官方规定的 UA 标识？
-4. 是否提供正式 OAuth、SDK、回调或 ASWebAuthenticationSession 支持？若没有，应使用哪种登录/浏览环境？
-5. 用户主动附件下载、本机临时缓存和只读预览是否有额外限制？
-6. 请提供适用的第三方访问、频率/并发和技术保护要求，以及推荐支持渠道。
+### 观察到的问题
 
-我们希望避免绕过安全、访问控制、CAPTCHA 或第三方条款；请明确告知现有兼容链路是否触及限制。我们不会发送 Cookie、密码、token、HAR 或用户文件。感谢提供官方文档或书面指导。
+在 2026-12-16 的一次用户授权抓包中，12 个发往 `/thread/<会话>` 的 POST 都收到 HTTP 403；其中 5 个请求正文为 `["settings"]`，另外 7 个为 `[{"includeAgreement":true}]`。抓包未保留可安全公开的账号/会话信息；我们不会在此附上 HAR 或 Cookie。该抓包可以证明当时客户端收到 403，但不能单独说明 Muse 拒绝的具体策略原因。
+
+1.1.19（129）的页面诊断报告显示主页面已经加载完成、兼容桥已安装，但 `fetchObserverActive=false`；该报告没有记录到设置动作的具体状态，因此不能拿它作为设置动作 403 的现场复核。1.1.20（130）只修复观察器重挂接，仍不改变设置动作的请求发送方式。
+
+### 希望 Muse 官方明确答复
+
+1. Muse 是否允许个人维护的 iOS `WKWebView` 客户端加载官方网页版、注入本地布局/附件预览脚本？是否需事先批准、专用 UA 或客户端标识？
+2. 对 iOS 16 的用户，Muse 推荐哪种受支持的登录和日常使用入口？已知本项目的用户无法在 iOS 16 Safari 完成登录；`SFSafariViewController` 也无法供 App 读取页面 DOM、复用页面 Cookie 或继续现有附件交互。
+3. 旧版 WebKit 登录桥上述 `URLSession` 转发和 Cookie 同步是否符合要求？若不符合，请指出应停止的具体行为及获准替代方式。我们不会为设置请求重放 403、伪造浏览器请求头或绕开访问控制。
+4. 设置用量的页面 Server Action 返回 HTTP 403，是否是服务端预期拒绝？该功能是否支持 iOS 16/WKWebView？是否存在正式 API、SDK、OAuth 或可联系的技术支持渠道？如果有，请提供公开文档或授权流程。
+5. 用户主动附件下载、App 私有临时缓存和本地只读预览是否有额外限制？
+
+我们愿意根据书面答复调整或移除不受支持的功能。请勿通过邮件要求发送密码、Cookie、访问令牌或含私密会话信息的抓包；如需进一步诊断，请提供安全的官方上传渠道。谢谢。
 
 ## English draft
 
-Hello, we maintain a third-party iOS client project and would like to confirm permitted access and login methods, then adjust accordingly. Our currently installed version and local candidate differ as described below.
+Hello, we maintain MuseShell, a personal third-party iOS client, and want to use Muse only through methods Muse permits. Please clarify the supported client and access methods below.
 
-- Opens the official Muse website in WKWebView, injecting local scripts for mobile layout, attachment clicks, and inline previews. It has no feature for bulk automated messaging or account-data collection.
-- Version 1.1.10 (120) identifies the main and popup WebViews as iPhone / iOS 17 / Safari 17. Our local 1.1.11 (121) candidate keeps the default WebKit UA and reads it from the main frame in an isolated WebKit content world for the compatibility bridge. The separate native client uses URLSession defaults. Native build validation is pending.
-- Exposes the official web login. On iOS 16.0–16.3, a compatibility bridge forwards an allowlist of same-origin authentication/session-wake POST requests via URLSession, synchronizes cookies with the WebView data store, and sets UA, Origin, Referer, and certain Sec-Fetch headers. A native AuthClient / LoginView implementation also remains in source; no app UI call site constructing LoginView was found.
-- Retrieves attachments the user chooses to open through the original WebKit download flow, temporarily caches them in the private app sandbox, and displays them using PDFKit, Quick Look, or read-only text. It does not send them to third-party document-conversion services.
+### Client and compatibility behavior
 
-Could you clarify:
+- The app loads `https://muse.ai` in `WKWebView` and keeps WebKit's generated User-Agent. It does not rewrite the UA to claim Safari or represent WKWebView as Safari.
+- It injects local scripts for mobile layout and, only after a user taps an attachment, follows the website's existing attachment flow to temporary local caching and read-only preview. Files are not uploaded to third-party conversion services.
+- For the legacy login flow on iOS 16.0–16.3, the app has a restricted bridge that sends only allowlisted same-origin authentication and session-wake POST requests through `URLSession`. It reads matching cookies from the active WebKit cookie store and forwards the page UA, Origin, Referer, and permitted authentication fields. The usage-settings request at `/thread/<conversation>` is not allowlisted: it remains a page WebKit request. The app does not replay it natively or synthesize `Sec-Fetch-*` headers.
+- The user cannot complete Muse login in Safari on iOS 16, so “use Safari instead” is not a workable answer for this user. We need Muse's supported recommendation for iOS 16.
 
-1. Are third-party WKWebView clients and these layout/attachment scripts permitted? Is prior approval or a specific client identifier required?
-2. Are the described legacy-WebKit POST forwarding, headers, and cookie synchronization permitted? Which steps should be removed or replaced by an officially supported flow?
-3. Should we use the device real WebKit UA, or a prescribed client UA?
-4. Is there an official OAuth flow, SDK, callback, or ASWebAuthenticationSession integration? Otherwise, which login/browser environment should we use?
-5. Are there additional restrictions on user-initiated attachment downloads, local temporary caching, or read-only previews?
-6. Please provide applicable third-party access, rate/concurrency, technical-protection requirements, and the recommended support channel.
+### Observed issue
 
-We want to avoid bypassing security, access controls, CAPTCHA, or third-party terms. Please explicitly advise whether any current compatibility behavior conflicts with those requirements. We will not send cookies, passwords, tokens, HAR files, or user documents. Thank you for official documentation or written guidance.
+In one user-authorized capture on 2026-12-16, all 12 POST requests to `/thread/<conversation>` returned HTTP 403. Five request bodies were `["settings"]`; the other seven were `[{"includeAgreement":true}]`. The capture can establish the observed status at that time, but does not establish Muse's policy reason. We will not attach the HAR, cookies, account identifiers, or private conversation identifiers to this request.
+
+The 1.1.19 (129) page diagnostic showed the main page complete and the compatibility bridge installed, but `fetchObserverActive=false`. It did not capture a request-specific status for the settings action, so it is not a fresh confirmation of the settings 403. Version 1.1.20 (130) only repairs observer reattachment and does not change how the settings action is sent.
+
+### Questions for Muse
+
+1. Does Muse permit a personal iOS `WKWebView` client to load the official website and inject local layout/attachment-preview scripts? Is prior approval or a specific UA/client identifier required?
+2. What supported login and regular-use path do you recommend for iOS 16? The user cannot sign in to Muse in Safari on iOS 16. `SFSafariViewController` also does not let the app inspect page DOM, reuse the page's cookies, or continue its existing attachment interaction.
+3. Is the described legacy-WebKit login bridge (allowlisted `URLSession` forwarding and cookie synchronization) permitted? If not, please identify the behavior that must stop and the authorized replacement. We will not replay the settings request after a 403, forge browser headers, or bypass access controls.
+4. Is HTTP 403 for the usage-settings Server Action an expected server-side rejection? Is this feature supported in iOS 16/WKWebView? Is there an official API, SDK, OAuth flow, or technical-support channel? Please provide public documentation or an authorization process if available.
+5. Are there additional restrictions on user-initiated attachment downloads, temporary private-app caching, or local read-only previews?
+
+We will adjust or remove any behavior Muse does not support. Please do not request passwords, cookies, access tokens, or captures containing private session data by email. If additional diagnostics are needed, please provide a secure official upload method. Thank you.

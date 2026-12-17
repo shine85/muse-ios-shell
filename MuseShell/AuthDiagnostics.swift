@@ -232,7 +232,35 @@ final class AuthDiagnostics {
       }
       send(event);
     };
-    const originalFetch = window.fetch;
+    let diagnosticFetch = null;
+    const installFetchObserver = function() {
+      const currentFetch = window.fetch;
+      if (currentFetch === diagnosticFetch) return;
+      const previousFetch = currentFetch;
+      diagnosticFetch = function() {
+        const promise = previousFetch.apply(this, arguments);
+        try {
+          const input = arguments[0], options = arguments[1];
+          const label = route(typeof input === 'string' || input instanceof URL ? input : input.url);
+          const method = String(options && options.method || input && input.method || 'GET').toUpperCase();
+          const usageSettings = isUsageSettingsAction(input, options, method);
+          if (label === 'other' && !usageSettings) return promise;
+          const observedLabel = usageSettings ? 'usage-settings' : label;
+          const started = performance.now();
+          const base = {event:'page_auth',stage:observedLabel.replace(/^native-/,''),route:observedLabel,method:['GET','POST'].includes(method) ? method : 'other',result:'started'};
+          send(Object.assign({},base));
+          promise.then(function(response) { base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started))); return inspect(response, base); }, function(error) {
+            base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started)));
+            base.result = 'network-error';
+            base.error = error && ['TypeError','AbortError','NetworkError','SecurityError','SyntaxError'].includes(error.name) ? error.name : 'other';
+            send(base);
+          }).catch(function() {});
+        } catch (_) {}
+        return promise;
+      };
+      window.fetch = diagnosticFetch;
+      window.__shellDiagnosticFetch = diagnosticFetch;
+    };
     const isUsageSettingsAction = function(input, options, method) {
       if (method !== 'POST' || !options || options.body !== '["settings"]') return false;
       try {
@@ -245,28 +273,11 @@ final class AuthDiagnostics {
           (headers.get('content-type') || '').toLowerCase() === 'text/plain;charset=utf-8';
       } catch (_) { return false; }
     };
-    window.fetch = function() {
-      const promise = originalFetch.apply(this, arguments);
-      try {
-        const input = arguments[0], options = arguments[1];
-        const label = route(typeof input === 'string' || input instanceof URL ? input : input.url);
-        const method = String(options && options.method || input && input.method || 'GET').toUpperCase();
-        const usageSettings = isUsageSettingsAction(input, options, method);
-        if (label === 'other' && !usageSettings) return promise;
-        const observedLabel = usageSettings ? 'usage-settings' : label;
-        const started = performance.now();
-        const base = {event:'page_auth',stage:observedLabel.replace(/^native-/,''),route:observedLabel,method:['GET','POST'].includes(method) ? method : 'other',result:'started'};
-        send(Object.assign({},base));
-        promise.then(function(response) { base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started))); return inspect(response, base); }, function(error) {
-          base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started)));
-          base.result = 'network-error';
-          base.error = error && ['TypeError','AbortError','NetworkError','SecurityError','SyntaxError'].includes(error.name) ? error.name : 'other';
-          send(base);
-        }).catch(function() {});
-      } catch (_) {}
-      return promise;
-    };
-    window.__shellDiagnosticFetch = window.fetch;
+    installFetchObserver();
+    const reattachFetchObserver = function() { installFetchObserver(); };
+    document.addEventListener('pointerdown', reattachFetchObserver, true);
+    document.addEventListener('keydown', reattachFetchObserver, true);
+    document.addEventListener('click', reattachFetchObserver, true);
     if (typeof window.WebSocket === 'function') {
       const OriginalWebSocket = window.WebSocket;
       window.WebSocket = new Proxy(OriginalWebSocket, {construct:function(target,args,newTarget) {

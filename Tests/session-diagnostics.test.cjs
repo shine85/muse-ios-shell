@@ -30,8 +30,9 @@ async function main() {
   const events = [];
   const bridgeSource = read('LegacyWebKitAuthBridge.swift');
   const routes = [...bridgeSource.split('static let routes: Set<String> = [')[1].split(']')[0].matchAll(/"([^"]+)"/g)].map(match=>match[1]);
+  const documentListeners = new Map();
   const context = {Request,Response,Headers,URL,AbortController,DOMException,Uint8Array,TextDecoder,WebSocket,Proxy,Reflect,btoa,atob,performance,setTimeout,clearTimeout,
-    location:new URL(origin+'/'),fetch,console:{error(){}},webkit:{messageHandlers:{
+    location:new URL(origin+'/'),fetch,document:{addEventListener(type,listener){documentListeners.set(type,listener);}},console:{error(){}},webkit:{messageHandlers:{
       shellAuthDiagnostic:{postMessage(event){events.push(event);}},
       shellAuthFetch:{async postMessage(message){
         const response = await fetch(message.url,{method:'POST',headers:message.headers,body:Buffer.from(message.body,'base64')});
@@ -66,6 +67,17 @@ async function main() {
     await context.fetch(origin+'/thread/123e4567-e89b-12d3-a456-426614174000',{method:'POST',headers:settingsHeaders,body:'["other"]'});
     await settle();
     assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length,2,'Only the exact settings action may receive the usage diagnostic label');
+    const previousSettingsEvents=events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length;
+    context.fetch=fetch;
+    const reinstallOnPointerDown=documentListeners.get('pointerdown');
+    assert.equal(typeof reinstallOnPointerDown,'function','The observer must reinstall before a user click reaches the settings control');
+    reinstallOnPointerDown();
+    assert.equal(context.fetch,context.__shellDiagnosticFetch,'The observer must reattach when Muse replaces window.fetch');
+    const requestCountBeforeReattachedFetch=received.length;
+    await context.fetch(origin+'/thread/123e4567-e89b-12d3-a456-426614174000',{method:'POST',headers:settingsHeaders,body:'["settings"]'});
+    assert.equal(received.length,requestCountBeforeReattachedFetch+1,'Reattaching the observer must not send a request twice');
+    await settle();
+    assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length,previousSettingsEvents+2,'A settings request after page replacement must be captured');
     await context.fetch(origin+'/api/hatch/token',{method:'POST',body:'unknown-code'});
     await settle();
     const unverified=events.find(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.status===401 && e.errorCode==='forbidden');
