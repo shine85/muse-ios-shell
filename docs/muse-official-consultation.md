@@ -10,14 +10,14 @@
 
 - App 使用 `WKWebView` 加载 `https://muse.ai`，保留 WebKit 实际生成的 User-Agent；没有把它改写为 Safari，也不声称 WKWebView 等同于 Safari。
 - App 注入本地脚本适配手机布局，并在用户主动点击附件时使用 Muse 网页原本的附件流程，在本机临时缓存并只读预览；不会把附件上传到第三方转换服务。
-- 为兼容 iOS 16.0–16.3 的旧 WebKit 登录流程，App 有一个受限桥接：只将代码白名单内的同源认证及会话唤醒 POST 交由 `URLSession` 发送，并从当前 WebKit Cookie 存储读取匹配 Cookie，同时转发页面 UA、Origin、Referer 及代码允许的认证字段。设置用量请求 `/thread/<会话>` 不在白名单内，仍由页面 WebKit 发出；App 未通过原生网络层重放该请求，也未补造 `Sec-Fetch-*`。
+- 为兼容 iOS 16.0–16.3 的旧 WebKit 登录流程，App 有一个受限桥接：只将代码白名单内的同源认证及会话唤醒 POST 交由 `URLSession` 发送，并从当前 WebKit Cookie 存储读取匹配 Cookie，同时转发页面 UA、Origin、Referer 及代码允许的认证字段。设置用量请求不在白名单内，仍由页面 WebKit 发出；抓包中该 Next Server Action 曾发往 `/thread/<会话>`，也曾发往站点根路径 `/`。App 未通过原生网络层重放该请求，也未补造 `Sec-Fetch-*`。
 - 用户在 iOS 16 上无法通过 Safari 完成 Muse 登录，因此“改用 Safari”目前不是可执行的解决办法。我们希望得到 Muse 对 iOS 16 用户的正式建议。
 
 ### 观察到的问题
 
-在 2026-12-16 的一次用户授权抓包中，12 个发往 `/thread/<会话>` 的 POST 都收到 HTTP 403；其中 5 个请求正文为 `["settings"]`，另外 7 个为 `[{"includeAgreement":true}]`。抓包未保留可安全公开的账号/会话信息；我们不会在此附上 HAR 或 Cookie。该抓包可以证明当时客户端收到 403，但不能单独说明 Muse 拒绝的具体策略原因。
+在 2026-12-16 的一次用户授权抓包中，12 个发往 `/thread/<会话>` 的 POST 都收到 HTTP 403；其中 5 个请求正文为 `["settings"]`，另外 7 个为 `[{"includeAgreement":true}]`。2026-12-17 的后续 HAR 中，2 个正文为 `["settings"]` 的站点根路径 `/` POST 均收到 HTTP 403；3 个 `includeAgreement` 动作中有 2 个 HTTP 403、1 个网络失败（状态 0）。该抓包中的 `/api/session` GET 也为 403。根路径 Server Action 请求含 `next-action`、`next-router-state-tree`、`x-deployment-id` 等头，但未观察到 `Sec-Fetch-*`；同一 HAR 内其他 Server Action 也失败，因此现有证据不能证明缺少这些字段就是拒绝原因。抓包未保留可安全公开的账号/会话信息；我们不会在此附上 HAR 或 Cookie。它们能证明当时客户端收到拒绝，不能单独说明 Muse/Vercel 的具体策略原因。
 
-1.1.19（129）的页面诊断报告显示主页面已经加载完成、兼容桥已安装，但 `fetchObserverActive=false`；该报告没有记录到设置动作的具体状态，因此不能拿它作为设置动作 403 的现场复核。1.1.20（130）只修复观察器重挂接，仍不改变设置动作的请求发送方式。
+1.1.19（129）的页面诊断报告显示主页面已经加载完成、兼容桥已安装，但 `fetchObserverActive=false`；该报告没有记录到设置动作的具体状态。1.1.20（130）修复观察器重挂接，但其设置动作匹配条件仍限定 `/thread/<UUID>`，会漏记 2026-12-17 HAR 中发往 `/` 的请求。1.1.21（131）将精确诊断匹配扩展到根路径，不改变请求发送方式；真实服务端拒绝原因仍未知。
 
 ### 希望 Muse 官方明确答复
 
@@ -37,14 +37,14 @@ Hello, we maintain MuseShell, a personal third-party iOS client, and want to use
 
 - The app loads `https://muse.ai` in `WKWebView` and keeps WebKit's generated User-Agent. It does not rewrite the UA to claim Safari or represent WKWebView as Safari.
 - It injects local scripts for mobile layout and, only after a user taps an attachment, follows the website's existing attachment flow to temporary local caching and read-only preview. Files are not uploaded to third-party conversion services.
-- For the legacy login flow on iOS 16.0–16.3, the app has a restricted bridge that sends only allowlisted same-origin authentication and session-wake POST requests through `URLSession`. It reads matching cookies from the active WebKit cookie store and forwards the page UA, Origin, Referer, and permitted authentication fields. The usage-settings request at `/thread/<conversation>` is not allowlisted: it remains a page WebKit request. The app does not replay it natively or synthesize `Sec-Fetch-*` headers.
+- For the legacy login flow on iOS 16.0–16.3, the app has a restricted bridge that sends only allowlisted same-origin authentication and session-wake POST requests through `URLSession`. It reads matching cookies from the active WebKit cookie store and forwards the page UA, Origin, Referer, and permitted authentication fields. The usage-settings request is not allowlisted: it remains a page WebKit request. Captures showed the Next Server Action at both `/thread/<conversation>` and `/`. The app does not replay it natively or synthesize `Sec-Fetch-*` headers.
 - The user cannot complete Muse login in Safari on iOS 16, so “use Safari instead” is not a workable answer for this user. We need Muse's supported recommendation for iOS 16.
 
 ### Observed issue
 
-In one user-authorized capture on 2026-12-16, all 12 POST requests to `/thread/<conversation>` returned HTTP 403. Five request bodies were `["settings"]`; the other seven were `[{"includeAgreement":true}]`. The capture can establish the observed status at that time, but does not establish Muse's policy reason. We will not attach the HAR, cookies, account identifiers, or private conversation identifiers to this request.
+In one user-authorized capture on 2026-12-16, all 12 POST requests to `/thread/<conversation>` returned HTTP 403. Five request bodies were `["settings"]`; the other seven were `[{"includeAgreement":true}]`. A follow-up HAR on 2026-12-17 showed both exact `["settings"]` POSTs to the site root `/` returning HTTP 403; among three `includeAgreement` actions, two returned HTTP 403 and one failed at the network layer (status 0). A `GET /api/session` also returned 403. The root Server Action requests included `next-action`, `next-router-state-tree`, and `x-deployment-id`, but no `Sec-Fetch-*` fields were observed. Other Server Actions also failed in that capture, so this does not establish that the missing fields caused the rejection. These captures establish observed client responses, not Muse/Vercel's policy reason. We will not attach the HAR, cookies, account identifiers, or private conversation identifiers to this request.
 
-The 1.1.19 (129) page diagnostic showed the main page complete and the compatibility bridge installed, but `fetchObserverActive=false`. It did not capture a request-specific status for the settings action, so it is not a fresh confirmation of the settings 403. Version 1.1.20 (130) only repairs observer reattachment and does not change how the settings action is sent.
+The 1.1.19 (129) page diagnostic showed the main page complete and the compatibility bridge installed, but `fetchObserverActive=false`. Version 1.1.20 (130) repaired observer reattachment, but its settings-action matcher only recognized `/thread/<UUID>` and missed the root-path request in the 2026-12-17 HAR. Version 1.1.21 (131) extends exact diagnostic recognition to `/` without changing request transport. The actual service-side rejection reason remains unknown.
 
 ### Questions for Muse
 

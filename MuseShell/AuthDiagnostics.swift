@@ -266,7 +266,7 @@ final class AuthDiagnostics {
       try {
         const inputURL = input instanceof Request ? input.url : input instanceof URL ? input.href : String(input);
         const url = new URL(inputURL, location.href);
-        if (url.origin !== origin || !/^\/thread\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url.pathname) || url.search || url.hash) return false;
+        if (url.origin !== origin || !(url.pathname === '/' || /^\/thread\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url.pathname)) || url.search || url.hash) return false;
         const headers = new Headers(options.headers || (input instanceof Request ? input.headers : undefined));
         return headers.has('next-action') && headers.has('next-router-state-tree') && headers.has('x-deployment-id') &&
           (headers.get('accept') || '').toLowerCase().includes('text/x-component') &&

@@ -16,9 +16,12 @@ async function main() {
   const server = http.createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     received.push(req.url);
-    res.writeHead(req.url.startsWith('/api/hatch/token') ? 401 : req.url.startsWith('/thread/') ? 403 : 201, {'Content-Type':'application/json'});
-    const tokenError = Buffer.concat(chunks).toString() === 'unknown-code' ? 'forbidden' : 'hatch_vm_auth_no_match';
-    res.end(JSON.stringify(req.url.startsWith('/api/hatch/token') ? {code:tokenError,private:secret} : req.url.startsWith('/thread/') ? {error:secret,private:secret} : {csrf_token:secret,private:secret}));
+    const requestBody = Buffer.concat(chunks).toString();
+    const rootSettingsAction = req.url === '/' && requestBody === '["settings"]';
+    const forbiddenAction = req.url.startsWith('/thread/') || rootSettingsAction;
+    res.writeHead(req.url.startsWith('/api/hatch/token') ? 401 : forbiddenAction ? 403 : 201, {'Content-Type':'application/json'});
+    const tokenError = requestBody === 'unknown-code' ? 'forbidden' : 'hatch_vm_auth_no_match';
+    res.end(JSON.stringify(req.url.startsWith('/api/hatch/token') ? {code:tokenError,private:secret} : forbiddenAction ? {error:secret,private:secret} : {csrf_token:secret,private:secret}));
   });
   server.on('upgrade', (req, socket) => {
     const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
@@ -67,6 +70,15 @@ async function main() {
     await context.fetch(origin+'/thread/123e4567-e89b-12d3-a456-426614174000',{method:'POST',headers:settingsHeaders,body:'["other"]'});
     await settle();
     assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length,2,'Only the exact settings action may receive the usage diagnostic label');
+    const beforeRootSettings=events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length;
+    const rootSettingsResponse=await context.fetch(origin+'/',{method:'POST',headers:settingsHeaders,body:'["settings"]'});
+    assert.equal(rootSettingsResponse.status,403);
+    await settle();
+    assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length,beforeRootSettings+2,'The exact settings Server Action sent to the Muse root route must be diagnosed');
+    await context.fetch(origin+'/',{method:'POST',headers:settingsHeaders,body:'["other"]'});
+    await settle();
+    assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length,beforeRootSettings+2,'Unrelated root Server Actions must not be labeled as usage settings');
+    assert.ok(!JSON.stringify(events).includes('private-action-id') && !JSON.stringify(events).includes('private-router-state') && !JSON.stringify(events).includes('private-deployment'),'Root-route settings diagnostics must omit Server Action identifiers');
     const previousSettingsEvents=events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length;
     context.fetch=fetch;
     const reinstallOnPointerDown=documentListeners.get('pointerdown');
