@@ -20,7 +20,7 @@ async function main(){
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const origin=`http://127.0.0.1:${server.address().port}`;
-  const context={Request,Response,Headers,URL,AbortController,DOMException,Uint8Array,btoa,atob,fetch,location:new URL(origin),webkit:{messageHandlers:{shellAuthFetch:{async postMessage(m){
+  const context={Request,Response,Headers,URL,AbortController,DOMException,Uint8Array,btoa,atob,setTimeout,clearTimeout,fetch,location:new URL(origin),webkit:{messageHandlers:{shellAuthFetch:{async postMessage(m){
     bridgeCalls++;const response=await fetch(m.url,{method:m.method,headers:{...m.headers,'Sec-Fetch-Site':'same-origin','Sec-Fetch-Mode':'cors','Sec-Fetch-Dest':'empty'},body:Buffer.from(m.body,'base64')});
     return {status:response.status,statusText:response.statusText,url:m.url,headers:[...response.headers],body:Buffer.from(await response.arrayBuffer()).toString('base64')};
   }}}}};
@@ -30,10 +30,15 @@ async function main(){
   try{
     // Synthetic transport-only bytes, deliberately unrelated to captured credentials.
     const body='{"fixture":"字节+/=","attempt":1}';
-    const wake=await context.fetch(origin+'/api/hatch/vm/wake',{method:'POST',headers:{'Content-Type':'application/json'},body});
+    const wakePending=context.fetch(origin+'/api/hatch/vm/wake',{method:'POST',headers:{'Content-Type':'application/json'},body});
+    await new Promise(resolve=>setTimeout(resolve,10));
+    const tokenPending=context.fetch(origin+'/api/hatch/token',{method:'POST',body:'{}'});
+    const earlyToken=await Promise.race([tokenPending.then(()=>true),new Promise(resolve=>setTimeout(()=>resolve(false),25))]);
+    assert.equal(earlyToken,false,'Token must wait while an active VM wake is in flight');
+    const wake=await wakePending;
     assert.equal(wake.status,200,'Exact VM wake POST must receive existing compatibility metadata');
     assert.equal((await wake.json()).accepted,true);assert.equal(received[0].body.toString(),body);
-    const token=await context.fetch(origin+'/api/hatch/token',{method:'POST',body:'{}'});
+    const token=await tokenPending;
     assert.equal(token.status,401,'A downstream VM mismatch must remain a real failure');
     assert.equal((await token.json()).code,'hatch_vm_auth_no_match');
     const before=bridgeCalls;
