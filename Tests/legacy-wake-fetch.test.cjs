@@ -6,12 +6,15 @@ const timeout=setTimeout(()=>{console.error('FAIL: wake contract exceeded 60 sec
 async function main(){
   const source=fs.readFileSync(sourcePath,'utf8');
   const routes=[...source.split('static let routes: Set<String> = [')[1].split(']')[0].matchAll(/"([^"]+)"/g)].map(m=>m[1]);
-  const received=[];let bridgeCalls=0;
+  const received=[];let bridgeCalls=0;let wakeFinishedAt=0;let tokenReceivedAt=0;
   const server=http.createServer(async(req,res)=>{
     const chunks=[];for await(const part of req)chunks.push(part);
     const body=Buffer.concat(chunks);received.push({path:req.url,method:req.method,body});
     const metadata=req.headers['sec-fetch-site']==='same-origin'&&req.headers['sec-fetch-dest']==='empty'&&req.headers['sec-fetch-mode']==='cors';
     const isToken=req.url==='/api/hatch/token';
+    if (isToken) tokenReceivedAt=Date.now();
+    if (req.url==='/api/hatch/vm/wake') await new Promise(resolve=>setTimeout(resolve,60));
+    if (req.url==='/api/hatch/vm/wake') wakeFinishedAt=Date.now();
     res.writeHead(isToken?401:metadata?200:403,{'Content-Type':'application/json'});
     res.end(JSON.stringify(isToken?{code:'hatch_vm_auth_no_match'}:metadata?{accepted:true}:{error:'Forbidden'}));
   });
@@ -27,12 +30,14 @@ async function main(){
   try{
     // Synthetic transport-only bytes, deliberately unrelated to captured credentials.
     const body='{"fixture":"字节+/=","attempt":1}';
-    const wake=await context.fetch(origin+'/api/hatch/vm/wake',{method:'POST',headers:{'Content-Type':'application/json'},body});
+    const wakePromise=context.fetch(origin+'/api/hatch/vm/wake',{method:'POST',headers:{'Content-Type':'application/json'},body});
+    const tokenPromise=context.fetch(origin+'/api/hatch/token',{method:'POST',body:'{}'});
+    const [wake,token]=await Promise.all([wakePromise,tokenPromise]);
     assert.equal(wake.status,200,'Exact VM wake POST must receive existing compatibility metadata');
     assert.equal((await wake.json()).accepted,true);assert.equal(received[0].body.toString(),body);
-    const token=await context.fetch(origin+'/api/hatch/token',{method:'POST',body:'{}'});
     assert.equal(token.status,401,'A downstream VM mismatch must remain a real failure');
     assert.equal((await token.json()).code,'hatch_vm_auth_no_match');
+    assert.ok(tokenReceivedAt>=wakeFinishedAt,'A VM token POST must wait for the preceding wake response');
     const before=bridgeCalls;
     for(const url of ['/api/hatch/vm/wake-extra','/api/hatch/vm/delete'])await context.fetch(origin+url,{method:'POST',body:'{}'});
     await context.fetch(origin+'/api/hatch/vm/wake');
