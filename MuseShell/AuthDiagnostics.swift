@@ -14,7 +14,7 @@ final class AuthDiagnostics {
         "stage": ["usage-settings", "restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "bootstrap", "return", "unknown"],
         "method": ["GET", "POST", "other"],
         "route": ["muse-root", "muse-login", "usage-settings", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "meta-bootstrap", "other", "none"],
-        "mime": ["json", "html", "text", "other", "missing"],
+        "mime": ["json", "html", "text", "flight", "other", "missing"],
         "format": ["object", "array", "null", "string", "number", "boolean", "invalid-json", "html", "empty", "too-large", "unavailable"],
         "csrf": types,
         "errorCode": ["hatch_vm_auth_no_match"],
@@ -34,10 +34,13 @@ final class AuthDiagnostics {
         for (key, values) in Self.labels {
             if let value = event[key] as? String, values.contains(value) { safe[key] = value }
         }
-        for key in ["status", "code", "elapsedMs"] {
+        if let value = event["usageSettings"] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() {
+            safe["usageSettings"] = value.boolValue
+        }
+        for key in ["status", "code", "elapsedMs", "bytes"] {
             if let value = event[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
                value.doubleValue == Double(value.intValue),
-               (key == "status" ? (0...599).contains(value.intValue) : key == "elapsedMs" ? (0...120_000).contains(value.intValue) : (-100_000...100_000).contains(value.intValue)) {
+               (key == "status" ? (0...599).contains(value.intValue) : key == "elapsedMs" ? (0...120_000).contains(value.intValue) : key == "bytes" ? (0...1_048_576).contains(value.intValue) : (-100_000...100_000).contains(value.intValue)) {
                 safe[key] = value.intValue
             }
         }
@@ -132,11 +135,12 @@ final class AuthDiagnostics {
         return event
     }
 
-    private static func mime(_ value: String?) -> String {
+    static func mime(_ value: String?) -> String {
         guard let value else { return "missing" }
         let mediaType = value.lowercased().split(separator: ";").first.map(String.init) ?? ""
         if mediaType == "application/json" || mediaType == "application/problem+json" { return "json" }
         if mediaType == "text/html" || mediaType == "application/xhtml+xml" { return "html" }
+        if mediaType == "text/x-component" || mediaType == "application/x-component" { return "flight" }
         return mediaType == "text/plain" ? "text" : "other"
     }
 
@@ -183,6 +187,7 @@ final class AuthDiagnostics {
       value = value.split(';')[0].toLowerCase();
       if (value === 'application/json' || value === 'application/problem+json') return 'json';
       if (value === 'text/html' || value === 'application/xhtml+xml') return 'html';
+      if (value === 'text/x-component' || value === 'application/x-component') return 'flight';
       return value === 'text/plain' ? 'text' : 'other';
     };
     const safeErrorCode = function(value) {
@@ -232,14 +237,12 @@ final class AuthDiagnostics {
       }
       send(event);
     };
+    let pageFetch = window.fetch;
     let diagnosticFetch = null;
-    const installFetchObserver = function() {
-      const currentFetch = window.fetch;
-      if (currentFetch === diagnosticFetch) return;
-      const compatibilityFetch = window.__shellCompatibilityFetch;
-      const canUseSettingsBridge = typeof compatibilityFetch === 'function' && currentFetch !== compatibilityFetch;
-      const pageFetch = currentFetch;
-      diagnosticFetch = function() {
+    const compatibilityFetch = window.__shellCompatibilityFetch;
+    const makeFetchObserver = function(pageFetch) {
+      const canUseSettingsBridge = typeof compatibilityFetch === 'function' && pageFetch !== compatibilityFetch;
+      return function() {
         const receiver = this, args = arguments;
         const input = args[0], options = args[1];
         const method = String(options && options.method || input && input.method || 'GET').toUpperCase();
@@ -253,6 +256,7 @@ final class AuthDiagnostics {
             if (label === 'other' && !usageSettings) return promise;
             const observedLabel = usageSettings ? 'usage-settings' : label;
             const base = {event:'page_auth',stage:observedLabel.replace(/^native-/,''),route:observedLabel,method:['GET','POST'].includes(method) ? method : 'other',result:'started'};
+            if (usageSettings) base.usageSettings = true;
             send(Object.assign({},base));
             promise.then(function(response) { base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started))); return inspect(response, base); }, function(error) {
               base.elapsedMs = Math.min(120000,Math.max(0,Math.round(performance.now()-started)));
@@ -269,9 +273,22 @@ final class AuthDiagnostics {
         }
         return dispatch(candidate);
       };
-      window.fetch = diagnosticFetch;
+    };
+    const installFetchObserver = function() {
+      const currentFetch = window.fetch;
+      if (currentFetch === diagnosticFetch) return;
+      diagnosticFetch = makeFetchObserver(currentFetch);
+      Object.defineProperty(window, 'fetch', {configurable:true, enumerable:true,
+        get:function() { return diagnosticFetch; },
+        set:function(value) {
+          if (typeof value !== 'function' || value === diagnosticFetch) return;
+          diagnosticFetch = makeFetchObserver(value);
+          window.__shellDiagnosticFetch = diagnosticFetch;
+        }
+      });
       window.__shellDiagnosticFetch = diagnosticFetch;
     };
+    installFetchObserver();
     const isUsageSettingsAction = function(input, options, method) {
       if (method !== 'POST') return false;
       try {
@@ -290,10 +307,6 @@ final class AuthDiagnostics {
       } catch (_) { return false; }
     };
     installFetchObserver();
-    const reattachFetchObserver = function() { installFetchObserver(); };
-    document.addEventListener('pointerdown', reattachFetchObserver, true);
-    document.addEventListener('keydown', reattachFetchObserver, true);
-    document.addEventListener('click', reattachFetchObserver, true);
     if (typeof window.WebSocket === 'function') {
       const OriginalWebSocket = window.WebSocket;
       window.WebSocket = new Proxy(OriginalWebSocket, {construct:function(target,args,newTarget) {

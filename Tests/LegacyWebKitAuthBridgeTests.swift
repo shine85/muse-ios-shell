@@ -25,6 +25,9 @@ struct LegacyWebKitAuthBridgeTests {
                 }
                 let headersOK = request.value(forHTTPHeaderField: "Sec-Fetch-Site") == "same-origin" && request.value(forHTTPHeaderField: "Sec-Fetch-Dest") == "empty" && request.value(forHTTPHeaderField: "Sec-Fetch-Mode") == "cors"
                 if !headersOK { return (403, ["Content-Type": "application/json"], Data("{\"error\":\"Forbidden\"}".utf8)) }
+                if path == "/" && String(data: request.httpBody ?? Data(), encoding: .utf8) == "[\"settings\"]" {
+                    return (201, ["Content-Type": "text/x-component"], Data("0:\"fixture-flight\"\n".utf8))
+                }
                 if path == "/api/auth/save-account" { return (200, ["Set-Cookie": "fixture_parallel=kept; Path=/; HttpOnly"], Data("{}".utf8)) }
                 if path == "/api/hatch/stateful-sharing" {
                     if String(data: request.httpBody ?? Data(), encoding: .utf8) == "slow" { Thread.sleep(forTimeInterval: 0.25) }
@@ -111,6 +114,21 @@ struct LegacyWebKitAuthBridgeTests {
                       "A page-world navigator change must not replace WebKit's isolated UA")
             try check(usedNativeWakeTransport, "Actual WK wake request must use the native compatibility transport")
             try check(wake?["status"] as? Int == 200 && wake?["preserved"] as? Bool == true, "Actual WK wake request must receive metadata and preserve its bytes")
+            let usageSettings = try await driver.run("""
+                const response = await fetch('/', {method:'POST', headers:{
+                    'Accept':'text/x-component',
+                    'Content-Type':'text/plain;charset=UTF-8',
+                    'next-action':'fixture-settings-action',
+                    'next-router-state-tree':'fixture-settings-router',
+                    'x-deployment-id':'fixture-settings-deployment'
+                }, body:'["settings"]'});
+                return response.status;
+                """) as? Int
+            try check(usageSettings == 201, "Exact settings Server Action must preserve its HTTP response")
+            let usageRequests = server.received.filter { $0.httpMethod == "POST" && $0.url?.path == "/" && $0.httpBody == Data("[\"settings\"]".utf8) }
+            try check(usageRequests.count == 1, "Exact settings Server Action must be sent exactly once")
+            try await Task.sleep(nanoseconds: 50_000_000)
+            try check(driver.diagnostics.events.contains { $0["event"] as? String == "auth_bridge" && $0["stage"] as? String == "usage-settings" && $0["result"] as? String == "finished" && $0["status"] as? Int == 201 && $0["mime"] as? String == "flight" && $0["bytes"] as? Int == 19 }, "Native settings Server Action transport must report status, Flight type, and byte count")
             let tokenFailure = try await driver.run("""
                 const response = await fetch('/api/hatch/token',{method:'POST',body:'vm-mismatch'});
                 return {status:response.status,code:(await response.json()).code};

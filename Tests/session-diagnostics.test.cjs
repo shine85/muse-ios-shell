@@ -18,10 +18,10 @@ async function main() {
     received.push(req.url);
     const requestBody = Buffer.concat(chunks).toString();
     const rootSettingsAction = req.url === '/' && requestBody === '["settings"]';
-    const forbiddenAction = req.url.startsWith('/thread/') || rootSettingsAction;
-    res.writeHead(req.url.startsWith('/api/hatch/token') ? 401 : forbiddenAction ? 403 : 201, {'Content-Type':'application/json'});
+    const forbiddenAction = req.url.startsWith('/thread/');
+    res.writeHead(req.url.startsWith('/api/hatch/token') ? 401 : forbiddenAction ? 403 : 201, {'Content-Type':rootSettingsAction ? 'text/x-component' : 'application/json'});
     const tokenError = requestBody === 'unknown-code' ? 'forbidden' : 'hatch_vm_auth_no_match';
-    res.end(JSON.stringify(req.url.startsWith('/api/hatch/token') ? {code:tokenError,private:secret} : forbiddenAction ? {error:secret,private:secret} : {csrf_token:secret,private:secret}));
+    res.end(rootSettingsAction ? '0:"fixture-flight"\n' : JSON.stringify(req.url.startsWith('/api/hatch/token') ? {code:tokenError,private:secret} : forbiddenAction ? {error:secret,private:secret} : {csrf_token:secret,private:secret}));
   });
   server.on('upgrade', (req, socket) => {
     const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
@@ -79,8 +79,9 @@ async function main() {
     assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length,2,'Only the exact settings action may receive the usage diagnostic label');
     const beforeRootSettings=events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length;
     const rootSettingsResponse=await context.fetch(origin+'/',{method:'POST',headers:settingsHeaders,body:'["settings"]'});
-    assert.equal(rootSettingsResponse.status,403);
+    assert.equal(rootSettingsResponse.status,201);
     await settle();
+    assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='usage-settings' && e.mime==='flight'),'Server Action Flight responses must be identified without exposing the response body');
     assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings').length,beforeRootSettings+2,'The exact settings Server Action sent to the Muse root route must be diagnosed');
     await context.fetch(origin+'/',{method:'POST',headers:settingsHeaders,body:'["other"]'});
     await settle();
@@ -91,10 +92,8 @@ async function main() {
     const settingsResponsesBeforeReplacement=events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings' && e.status===403).length;
     let replacementFetchCalls=0;
     context.fetch=function(input,options){replacementFetchCalls++;return nativeFetch.call(this,input,options);};
-    const reinstallOnPointerDown=documentListeners.get('pointerdown');
-    assert.equal(typeof reinstallOnPointerDown,'function','The observer must reinstall before a user click reaches the settings control');
-    reinstallOnPointerDown();
-    assert.equal(context.fetch,context.__shellDiagnosticFetch,'The observer must reattach when Muse replaces window.fetch');
+    assert.equal(context.fetch,context.__shellDiagnosticFetch,'The usage observer must remain installed when Muse wraps fetch without a user gesture');
+    assert.equal(context.fetch,context.__shellDiagnosticFetch,'The observer must keep intercepting fetch after replacement without relying on a user gesture');
     const requestCountBeforeReattachedFetch=received.length;
     await context.fetch(origin+'/thread/123e4567-e89b-12d3-a456-426614174000',{method:'POST',headers:settingsHeaders,body:'["settings"]'});
     assert.equal(received.length,requestCountBeforeReattachedFetch+1,'Reattaching the observer must not send a request twice');

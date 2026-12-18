@@ -43,14 +43,24 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         self.diagnostics = diagnostics
     }
 
-    private func trace(_ url: URL?, result: String, reason: String? = nil, started: TimeInterval? = nil, status: Int? = nil, code: Int? = nil) {
-        var event: [String: Any] = ["event": "auth_bridge", "route": AuthDiagnostics.safeRoute(url),
-                                   "stage": AuthDiagnostics.requestStage(url), "result": result]
+    private func trace(_ url: URL?, result: String, reason: String? = nil, started: TimeInterval? = nil,
+                       status: Int? = nil, code: Int? = nil, usageSettings: Bool = false,
+                       mime: String? = nil, bytes: Int? = nil) {
+        let route = usageSettings ? "usage-settings" : AuthDiagnostics.safeRoute(url)
+        let stage = usageSettings ? "usage-settings" : AuthDiagnostics.requestStage(url)
+        var event: [String: Any] = ["event": "auth_bridge", "route": route, "stage": stage, "result": result]
+        if usageSettings { event["usageSettings"] = true }
         if let reason { event["reason"] = reason }
         if let status { event["status"] = status }
         if let code { event["code"] = code }
+        if let mime { event["mime"] = AuthDiagnostics.mime(mime) }
+        if let bytes { event["bytes"] = bytes }
         if let started { event["elapsedMs"] = min(120_000, max(0, Int((ProcessInfo.processInfo.systemUptime - started) * 1000))) }
         diagnostics?.record(event)
+    }
+
+    private static func responseContentType(_ response: URLResponse) -> String? {
+        (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Type")
     }
 
     func attach(to webView: WKWebView) { self.webView = webView }
@@ -122,9 +132,10 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         guard let encoded = body["body"] as? String, encoded.utf8.count <= Self.requestLimit * 4 / 3 + 4,
               let bytes = Data(base64Encoded: encoded), bytes.count <= Self.requestLimit else { reject("body"); return }
         if Self.isSettingsPath(url), bytes != Self.settingsBody { reject("body"); return }
+        let usageSettings = Self.isSettingsPath(url) && bytes == Self.settingsBody
         let currentGeneration = generation
         let started = ProcessInfo.processInfo.systemUptime
-        trace(url, result: "started")
+        trace(url, result: "started", usageSettings: usageSettings)
         jobs[id] = Task { [weak self, weak webView] in
             guard let self, let webView else { replyHandler(nil, "Authentication page closed"); return }
             defer { if self.generation == currentGeneration { self.jobs[id] = nil } }
@@ -158,7 +169,8 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
                 defer { session.invalidateAndCancel() }
                 let (stream, response) = try await session.bytes(for: request)
                 observedStatus = (response as? HTTPURLResponse)?.statusCode
-                self.trace(url, result: "headers", started: started, status: observedStatus)
+                self.trace(url, result: "headers", started: started, status: observedStatus,
+                           usageSettings: usageSettings, mime: Self.responseContentType(response))
                 guard let http = response as? HTTPURLResponse, http.url == url, !(300..<400).contains(http.statusCode) else { throw URLError(.badServerResponse) }
                 var data = Data()
                 for try await byte in stream {
@@ -185,7 +197,8 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
                 guard self.generation == currentGeneration else { throw CancellationError() }
                 let hidden: Set<String> = ["set-cookie", "set-cookie2", "content-encoding", "content-length", "connection", "transfer-encoding", "keep-alive", "proxy-authenticate", "proxy-authorization", "trailer", "upgrade"]
                 let exposed = responseHeaders.filter { !hidden.contains($0.key.lowercased()) }.map { [$0.key, $0.value] }
-                self.trace(url, result: "finished", started: started, status: http.statusCode)
+                self.trace(url, result: "finished", started: started, status: http.statusCode,
+                           usageSettings: usageSettings, mime: http.value(forHTTPHeaderField: "Content-Type"), bytes: data.count)
                 replyHandler(["status": http.statusCode, "statusText": "", "url": url.absoluteString, "headers": exposed, "body": data.base64EncodedString()], nil)
             } catch {
                 let failure = error as NSError
@@ -198,7 +211,8 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
                 else if code == NSURLErrorTimedOut { reason = "timeout" }
                 else if code == NSURLErrorDataLengthExceedsMaximum { reason = "response-limit" }
                 else { reason = "network" }
-                self.trace(url, result: "failed", reason: reason, started: started, status: observedStatus, code: code)
+                self.trace(url, result: "failed", reason: reason, started: started, status: observedStatus,
+                           code: code, usageSettings: usageSettings)
                 replyHandler(nil, Task.isCancelled ? "Authentication request cancelled" : "Authentication compatibility transport failed")
             }
         }

@@ -207,9 +207,10 @@ struct AuthDiagnosticsTests {
         let settingsURL = URL(string: "https://muse.ai/thread/123e4567-e89b-12d3-a456-426614174000")!
         try require(AuthDiagnostics.safeRoute(settingsURL) == "other", "Thread URLs must not expose conversation identifiers in diagnostics")
         let settingsLog = AuthDiagnostics()
-        let settingsEvent = ["event": "page_auth", "stage": "usage-settings", "route": "usage-settings", "status": 403, "mime": "json"] as [String: Any]
+        let settingsEvent = ["event": "auth_bridge", "stage": "usage-settings", "route": "usage-settings", "result": "finished", "status": 200, "mime": AuthDiagnostics.mime("text/x-component; charset=utf-8"), "bytes": 4096, "usageSettings": true, "body": secret] as [String: Any]
         settingsLog.record(settingsEvent)
-        try require(settingsLog.events.last?["stage"] as? String == "usage-settings" && settingsLog.events.last?["route"] as? String == "usage-settings", "Settings failures must retain only their fixed diagnostic label")
+        try require(settingsLog.events.last?["stage"] as? String == "usage-settings" && settingsLog.events.last?["route"] as? String == "usage-settings" && settingsLog.events.last?["mime"] as? String == "flight" && settingsLog.events.last?["bytes"] as? Int == 4096 && settingsLog.events.last?["usageSettings"] as? Bool == true, "Exact settings bridge metadata must be retained as bounded and sanitized facts")
+        try require(!String(describing: settingsLog.events).contains(secret), "Settings bridge diagnostics must never retain response bytes")
         let log = AuthDiagnostics()
         log.record(event)
         try require(log.events.count == 1 && log.events[0]["status"] as? Int == 403,
