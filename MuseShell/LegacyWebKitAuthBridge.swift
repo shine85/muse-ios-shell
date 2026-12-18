@@ -280,10 +280,6 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
       if (window !== window.top || location.origin !== origin) return;
       var originalFetch = window.fetch;
       var handler = window.webkit.messageHandlers.shellAuthFetch;
-      // Old WebKit can start token acquisition before the native VM wake POST
-      // has received its response. Serialize only this dependent pair; do not
-      // add a retry or alter the request itself.
-      var wakeQueue = Promise.resolve();
       function uuid() {
         return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) { var r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
       }
@@ -312,10 +308,8 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
           url = new URL(input instanceof Request ? input.url : String(input), location.href);
           method = String(init && init.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
         } catch (error) { return originalFetch.apply(this, arguments); }
-        if (url.origin === origin && url.pathname === '/api/hatch/token' && method === 'POST') {
-          var tokenFetch = function() { return originalFetch.apply(fetchThis, fetchArguments); };
-          return wakeQueue.then(tokenFetch, tokenFetch);
-        }
+        if (url.origin === origin && url.pathname === '/api/hatch/token' && method === 'POST')
+          return originalFetch.apply(fetchThis, fetchArguments);
         var settingsCandidate = settingsEnabled && method === 'POST' && url.origin === origin &&
           (url.pathname === '/' || /^\/thread\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url.pathname)) &&
           !url.search && !url.hash && !(init && typeof init.body === 'string' && init.body !== '["settings"]');
@@ -333,17 +327,10 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         if (!routes.has(url.pathname) && !settingsCandidate) return originalFetch.apply(this, arguments);
         if (request.signal.aborted) return Promise.reject(abortError());
         var id = uuid();
-        var wakeGate = url.pathname === '/api/hatch/vm/wake';
-        var releaseWake;
-        if (wakeGate) {
-          var wakeDone = new Promise(function(resolve) { releaseWake = resolve; });
-          wakeQueue = wakeQueue.then(function() { return wakeDone; });
-        }
         return new Promise(function(resolve, reject) {
           var settled = false, sent = false, reader = null;
           function finish(error, response) {
             if (settled) return; settled = true;
-            if (wakeGate) releaseWake();
             request.signal.removeEventListener('abort', cancel);
             if (error) reject(error); else resolve(response);
           }

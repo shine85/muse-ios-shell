@@ -1258,6 +1258,8 @@ struct WebView: UIViewRepresentable {
         private weak var observedWebView: WKWebView?
         private var keyboardObservers: [NSObjectProtocol] = []
         weak var refreshControl: UIRefreshControl?
+        private var blankRecoveryAttempts = 0
+        private var blankRecoveryTask: Task<Void, Never>?
 
         init(model: WebViewModel) {
             self.model = model
@@ -1479,6 +1481,8 @@ struct WebView: UIViewRepresentable {
 
         @objc func handleRefresh(_ sender: UIRefreshControl) {
             Task { @MainActor in
+                blankRecoveryAttempts = 0
+                blankRecoveryTask?.cancel()
                 model.webView?.reload()
             }
         }
@@ -1562,6 +1566,10 @@ struct WebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
             if webView === model.webView { authCompatibility?.navigationDidFail() }
             recordNavigationFailure(webView, error: error)
+            if webView === model.webView, Self.isRecoverableNavigationError(error) {
+                recoverBlankPage(webView, reason: "network")
+                return
+            }
             showError(error)
         }
 
@@ -1575,6 +1583,7 @@ struct WebView: UIViewRepresentable {
                 model.isLoading = false
                 refreshControl?.endRefreshing()
             }
+            scheduleBlankPageCheck(webView)
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -1582,6 +1591,7 @@ struct WebView: UIViewRepresentable {
             let key = ObjectIdentifier(webView)
             provisionalMainFrameSources[key] = pendingMainFrameSources.removeValue(forKey: key)
             guard webView === model.webView else { return }
+            blankRecoveryTask?.cancel()
             authCompatibility?.cancelForNavigation()
         }
 
@@ -1591,6 +1601,66 @@ struct WebView: UIViewRepresentable {
             provisionalMainFrameSources.removeValue(forKey: key)
             guard webView === model.webView else { return }
             authCompatibility?.documentDidCommit()
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            guard webView === model.webView else { return }
+            model.authDiagnostics.record(["event": "navigation", "stage": "return", "route": "muse-root",
+                                          "result": "failed", "reason": "content-process-terminated"])
+            recoverBlankPage(webView, reason: "content-process-terminated")
+        }
+
+        private func scheduleBlankPageCheck(_ webView: WKWebView) {
+            guard webView === model.webView, webView.url?.host == "muse.ai" else { return }
+            let expectedURL = webView.url
+            blankRecoveryTask?.cancel()
+            blankRecoveryTask = Task { @MainActor [weak self, weak webView] in
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                guard !Task.isCancelled, let self, let webView else { return }
+                webView.evaluateJavaScript("({children:document.body?document.body.children.length:0,html:document.body?document.body.innerHTML.length:0})") { [weak self, weak webView] result, _ in
+                    guard let self, let webView, let state = result as? [String: Any],
+                          webView.url == expectedURL, !webView.isLoading,
+                          let children = state["children"] as? NSNumber, let html = state["html"] as? NSNumber else { return }
+                    guard children.intValue == 0 && html.intValue == 0 else {
+                        self.blankRecoveryAttempts = 0
+                        return
+                    }
+                    self.recoverBlankPage(webView, reason: "blank-page")
+                }
+            }
+        }
+
+        private func recoverBlankPage(_ webView: WKWebView, reason: String) {
+            guard webView === model.webView else { return }
+            blankRecoveryTask?.cancel()
+            if blankRecoveryAttempts < 2 {
+                blankRecoveryAttempts += 1
+                model.authDiagnostics.record(["event": "navigation", "stage": "return", "route": "muse-root",
+                                              "result": "started", "reason": reason])
+                model.isLoading = true
+                model.errorMessage = nil
+                webView.reloadFromOrigin()
+                return
+            }
+            model.authDiagnostics.record(["event": "navigation", "stage": "return", "route": "muse-root",
+                                          "result": "failed", "reason": reason])
+            model.isLoading = false
+            model.errorMessage = "页面没有返回内容，请点“重试”重新加载。"
+            refreshControl?.endRefreshing()
+        }
+
+        private static func isRecoverableNavigationError(_ error: Error) -> Bool {
+            let failure = error as NSError
+            guard failure.domain == NSURLErrorDomain else { return false }
+            return [
+                NSURLErrorNetworkConnectionLost,
+                NSURLErrorTimedOut,
+                NSURLErrorCannotConnectToHost,
+                NSURLErrorCannotFindHost,
+                NSURLErrorDNSLookupFailed,
+                NSURLErrorNotConnectedToInternet,
+                NSURLErrorSecureConnectionFailed
+            ].contains(failure.code)
         }
 
         private func recordNavigationFailure(_ webView: WKWebView, error: Error) {
