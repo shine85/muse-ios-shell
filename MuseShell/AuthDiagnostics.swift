@@ -23,6 +23,11 @@ final class AuthDiagnostics {
         "reason": ["context", "navigation-pending", "invalid-request", "queue-limit", "duplicate-id", "route", "method", "options", "headers", "body", "user-agent", "redirect", "response-limit", "document-changed", "cancelled", "timeout", "network"],
         "error": ["TypeError", "AbortError", "NetworkError", "SecurityError", "SyntaxError", "other"],
         "statusType": types, "typeType": types, "messageType": types,
+        "vmAddressType": types, "vmNameType": types, "forceRefreshType": types,
+        "accessTokenType": types,
+        "vmBinding": ["match", "mismatch", "unknown"],
+        "authCheckOutcome": ["validated", "retryable", "unavailable", "http-error", "other", "absent"],
+        "target": ["muse", "vm-gateway", "other"],
         "category": ["network", "unauthorized", "forbidden", "timeout", "other"]
     ]
 
@@ -34,8 +39,10 @@ final class AuthDiagnostics {
         for (key, values) in Self.labels {
             if let value = event[key] as? String, values.contains(value) { safe[key] = value }
         }
-        if let value = event["usageSettings"] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() {
-            safe["usageSettings"] = value.boolValue
+        for key in ["usageSettings", "authCheckOK", "accessTokenPresent", "forceRefreshEnabled"] {
+            if let value = event[key] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() {
+                safe[key] = value.boolValue
+            }
         }
         for key in ["status", "code", "elapsedMs", "bytes"] {
             if let value = event[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
@@ -104,6 +111,58 @@ final class AuthDiagnostics {
         return labels["stage"]!.contains(stage) ? stage : "unknown"
     }
 
+    static func requestFacts(stage: String, body: Data) -> [String: Any] {
+        guard stage == "hatch-token",
+              let object = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] else { return [:] }
+        var facts: [String: Any] = [
+            "vmAddressType": valueType(object["vmAddress"]),
+            "vmNameType": valueType(object["vmName"]),
+            "forceRefreshType": valueType(object["force_refresh"])
+        ]
+        if let refresh = object["force_refresh"] as? NSNumber, CFGetTypeID(refresh) == CFBooleanGetTypeID() {
+            facts["forceRefreshEnabled"] = refresh.boolValue
+        }
+        guard let address = object["vmAddress"] as? String,
+              let name = object["vmName"] as? String, !name.isEmpty,
+              let components = URLComponents(string: address), components.scheme?.lowercased() == "wss",
+              let host = components.host?.lowercased(), let firstLabel = host.split(separator: ".").first else {
+            facts["vmBinding"] = "unknown"
+            return facts
+        }
+        facts["vmBinding"] = firstLabel.caseInsensitiveCompare(name) == .orderedSame ? "match" : "mismatch"
+        return facts
+    }
+
+    static func responseFacts(stage: String, status: Int, data: Data) -> [String: Any] {
+        guard stage == "auth-check" || (stage == "hatch-token" && status >= 400) else { return [:] }
+        guard data.count <= byteLimit,
+              let value = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]) else {
+            return stage == "auth-check" ? ["authCheckOutcome": status >= 400 ? "http-error" : "other"] : [:]
+        }
+        guard let object = value as? [String: Any] else {
+            return stage == "auth-check" ? ["authCheckOutcome": status >= 400 ? "http-error" : "other"] : [:]
+        }
+        if stage == "hatch-token", status >= 400,
+           let code = object["code"] as? String, labels["errorCode"]!.contains(code) {
+            return ["errorCode": code]
+        }
+        guard stage == "auth-check" else { return [:] }
+        guard status < 400 else { return ["authCheckOutcome": "http-error"] }
+        var facts: [String: Any] = [
+            "accessTokenType": valueType(object["access_token"]),
+            "accessTokenPresent": (object["access_token"] as? String)?.isEmpty == false
+        ]
+        if let ok = object["ok"] as? NSNumber, CFGetTypeID(ok) == CFBooleanGetTypeID() {
+            facts["authCheckOK"] = ok.boolValue
+        }
+        if let outcome = object["outcome"] as? String {
+            facts["authCheckOutcome"] = ["validated", "retryable", "unavailable"].contains(outcome) ? outcome : "other"
+        } else {
+            facts["authCheckOutcome"] = object["outcome"] == nil ? "absent" : "other"
+        }
+        return facts
+    }
+
     static func responseEvent(stage: String, response: HTTPURLResponse, data: Data? = nil) -> [String: Any] {
         var event: [String: Any] = ["event": "native_auth", "stage": labels["stage"]!.contains(stage) ? stage : "unknown",
                                   "status": response.statusCode, "route": safeRoute(response.url),
@@ -116,6 +175,7 @@ final class AuthDiagnostics {
             return event
         }
         event["format"] = valueType(value) == "empty-string" ? "string" : valueType(value)
+        for (key, fact) in responseFacts(stage: stage, status: response.statusCode, data: data) { event[key] = fact }
         if let object = value as? [String: Any] {
             event["csrf"] = valueType(object["csrf_token"])
             if response.statusCode >= 400,
@@ -193,6 +253,14 @@ final class AuthDiagnostics {
     const safeErrorCode = function(value) {
       return value === 'hatch_vm_auth_no_match' ? value : null;
     };
+    const socketTarget = function(value) {
+      try {
+        const host = new URL(String(value), origin).hostname.toLowerCase();
+        if (host === 'muse.ai') return 'muse';
+        if (host === 'metaaivm.com' || host.endsWith('.metaaivm.com')) return 'vm-gateway';
+      } catch (_) {}
+      return 'other';
+    };
     const inspect = async function(response, event) {
       event.status = response.status;
       event.redirected = response.redirected;
@@ -200,7 +268,7 @@ final class AuthDiagnostics {
       event.mime = mime(response.headers.get('Content-Type'));
       event.result = 'response';
       send(Object.assign({}, event));
-      const inspectBody = event.stage !== 'usage-settings' && (event.stage === 'restart' || event.stage === 'start' || response.status >= 400);
+      const inspectBody = event.stage !== 'usage-settings' && (event.stage === 'restart' || event.stage === 'start' || event.stage === 'auth-check' || response.status >= 400);
       if (!inspectBody) return;
       let reader;
       try {
@@ -224,6 +292,15 @@ final class AuthDiagnostics {
               const data = JSON.parse(new TextDecoder().decode(bytes));
               event.format = type(data) === 'empty-string' ? 'string' : type(data);
               if (data && typeof data === 'object' && !Array.isArray(data)) {
+                if (event.stage === 'auth-check') {
+                  if (response.status >= 400) event.authCheckOutcome = 'http-error';
+                  else {
+                    if (typeof data.ok === 'boolean') event.authCheckOK = data.ok;
+                    event.authCheckOutcome = ['validated','retryable','unavailable'].includes(data.outcome) ? data.outcome : data.outcome === undefined ? 'absent' : 'other';
+                    event.accessTokenType = type(data.access_token);
+                    event.accessTokenPresent = typeof data.access_token === 'string' && data.access_token.length > 0;
+                  }
+                }
                 event.csrf = type(data.csrf_token);
                 if (response.status >= 400) { const code = safeErrorCode(data.code); if (code) event.errorCode = code; }
                 event.flow = data.flow_state === undefined ? 'absent' : ['new','started','existing'].includes(data.flow_state) ? data.flow_state : 'other';
@@ -311,10 +388,11 @@ final class AuthDiagnostics {
       const OriginalWebSocket = window.WebSocket;
       window.WebSocket = new Proxy(OriginalWebSocket, {construct:function(target,args,newTarget) {
         const socket = Reflect.construct(target,args,newTarget);
-        send({event:'websocket',result:'connecting'});
-        socket.addEventListener('open',function() { send({event:'websocket',result:'opened'}); });
-        socket.addEventListener('error',function() { send({event:'websocket',result:'network-error'}); });
-        socket.addEventListener('close',function(event) { send({event:'websocket',result:'closed',code:event.code}); });
+        const targetKind = socketTarget(args[0]);
+        send({event:'websocket',result:'connecting',target:targetKind});
+        socket.addEventListener('open',function() { send({event:'websocket',result:'opened',target:targetKind}); });
+        socket.addEventListener('error',function() { send({event:'websocket',result:'network-error',target:targetKind}); });
+        socket.addEventListener('close',function(event) { send({event:'websocket',result:'closed',code:event.code,target:targetKind}); });
         return socket;
       }});
       window.__shellDiagnosticWebSocket = window.WebSocket;

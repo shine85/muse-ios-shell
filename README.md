@@ -10,7 +10,9 @@ MuseShell 是一个独立开发的 [Muse 网页版](https://muse.ai) iOS 客户�
 2. 在 App 内打开 Muse 登录页，按网页提示登录。如果第三方登录提示 `disallowed_useragent`，可改用网页提供的邮箱登录方式。Safari 的登录状态不会自动同步到 App。
 3. 点悬浮齿轮查看版本号。比如 [build-156](https://github.com/shine85/muse-ios-shell/releases/tag/build-156) 对应 App **1.1.14（124）**。前者是 GitHub 发布编号，括号内是 App 构建号。
 
-当前候选版本为 **1.1.24（134）**。在 iOS 16.0–16.3 上，旧 WebKit 兼容桥只接管精确的 Muse 设置 Server Action：同源根路径或 `/thread/<会话>`、POST、正文 `["settings"]`，并带有 Next action/router/deployment 请求头；原生请求补齐 WebKit 缺失的 `Sec-Fetch-*` 元数据。Muse 页面替换 `fetch` 后，App 会保留页面新传输实现，同时继续让精确设置动作经过兼容桥；普通请求仍交给页面传输。认证 Cookie 和真实 WebKit UA 保持原样。它仍是兼容候选，不代表 Muse 官方接口授权；自动回归验证了客户端派发，服务端是否接受仍需在 iPhone 上确认。
+当前候选版本为 **1.1.25（135）**。在 iOS 16.0–16.3 上，旧 WebKit 兼容桥只接管精确的 Muse 设置 Server Action：同源根路径或 `/thread/<会话>`、POST、正文 `["settings"]`，并带有 Next action/router/deployment 请求头；原生请求补齐 WebKit 缺失的 `Sec-Fetch-*` 元数据。Muse 页面替换 `fetch` 后，App 会保留页面新传输实现，同时继续让精确设置动作经过兼容桥；普通请求仍交给页面传输。认证 Cookie 和真实 WebKit UA 保持原样。
+
+135 另补充间歇性 Gateway 故障的脱敏诊断：只记录 token 请求字段类型与 VM 名称/地址是否匹配、认证检查的固定结果类别与令牌是否存在，以及 WebSocket 目标类别和关闭码；不记录 VM 标识、令牌、Cookie、请求正文、URL 或服务端原文，也不改变请求和重试行为。该诊断候选不代表 Muse 官方接口授权或问题已修复，仍需结合 iPhone 16.2 的新报告确认服务端拒绝原因。
 
 MuseShell 使用系统 WebKit 默认的浏览器标识，并保留对旧版 iOS 的登录兼容处理。它是第三方项目，网页行为可能与 Safari 有差异。
 

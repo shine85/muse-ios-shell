@@ -192,6 +192,25 @@ struct AuthDiagnosticsTests {
         let tokenResponse = HTTPURLResponse(url: tokenURL, statusCode: 401, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
         let tokenData = Data("{\"code\":\"hatch_vm_auth_no_match\",\"private\":\"\(secret)\"}".utf8)
         let tokenEvent = AuthDiagnostics.responseEvent(stage: "hatch-token", response: tokenResponse, data: tokenData)
+        let vmRequest = try JSONSerialization.data(withJSONObject: [
+            "vmAddress": "wss://\(secret).metaaivm.com/", "vmName": secret, "force_refresh": true
+        ])
+        let vmFacts = AuthDiagnostics.requestFacts(stage: "hatch-token", body: vmRequest)
+        try require(vmFacts["vmBinding"] as? String == "match" && vmFacts["forceRefreshEnabled"] as? Bool == true &&
+                    !String(describing: vmFacts).contains(secret), "Token request facts must compare VM identity locally without exporting it")
+        let mismatchRequest = try JSONSerialization.data(withJSONObject: [
+            "vmAddress": "wss://different-\(secret).metaaivm.com/", "vmName": secret, "force_refresh": true
+        ])
+        try require(AuthDiagnostics.requestFacts(stage: "hatch-token", body: mismatchRequest)["vmBinding"] as? String == "mismatch",
+                    "Token request facts must detect a mismatching VM address and name")
+        let authCheckBody = try JSONSerialization.data(withJSONObject: ["ok": true, "outcome": "validated", "access_token": secret, "private": secret])
+        let authCheckFacts = AuthDiagnostics.responseFacts(stage: "auth-check", status: 200, data: authCheckBody)
+        try require(authCheckFacts["authCheckOK"] as? Bool == true && authCheckFacts["authCheckOutcome"] as? String == "validated" &&
+                    authCheckFacts["accessTokenPresent"] as? Bool == true && !String(describing: authCheckFacts).contains(secret),
+                    "Auth-check facts must disclose validation and token presence only")
+        let rejectedAuthCheck = AuthDiagnostics.responseFacts(stage: "auth-check", status: 401, data: authCheckBody)
+        try require(rejectedAuthCheck["authCheckOutcome"] as? String == "http-error" && rejectedAuthCheck["authCheckOK"] == nil &&
+                    rejectedAuthCheck["accessTokenPresent"] == nil, "An HTTP auth-check failure must not be labeled validated from its response body")
         try require(tokenEvent["errorCode"] as? String == "hatch_vm_auth_no_match" && !String(describing: tokenEvent).contains(secret),
                     "Native token diagnostics must retain only a whitelisted error code")
         let unknownCodeData = Data("{\"code\":\"forbidden\",\"private\":\"\(secret)\"}".utf8)
@@ -231,6 +250,15 @@ struct AuthDiagnosticsTests {
         bounded.record(["event":"websocket", "result":"closed", "code":1000, "reason":secret, "url":secret])
         try require(bounded.events[0]["reason"] as? String == "timeout" && bounded.events[0]["elapsedMs"] as? Int == 30_000 && bounded.events[0]["code"] as? Int == -1001, "Timeout diagnostics must retain only numeric duration/code and fixed reason")
         try require(bounded.events[1]["code"] as? Int == 1000 && bounded.events[1]["reason"] == nil && bounded.events[1]["url"] == nil, "Socket close reasons and URLs must be discarded")
+        let safeFacts = AuthDiagnostics()
+        safeFacts.record(["event":"auth_bridge", "stage":"hatch-token", "result":"started", "vmAddressType":"string", "vmNameType":"string", "forceRefreshType":"boolean", "vmBinding":"match", "forceRefreshEnabled":true, "vmAddress":secret])
+        safeFacts.record(["event":"auth_bridge", "stage":"auth-check", "result":"finished", "authCheckOK":true, "authCheckOutcome":"validated", "accessTokenType":"string", "accessTokenPresent":true, "access_token":secret])
+        safeFacts.record(["event":"websocket", "result":"closed", "target":"vm-gateway", "code":1006, "host":secret])
+        let factsText = String(decoding: try JSONSerialization.data(withJSONObject: safeFacts.events), as: UTF8.self)
+        try require(safeFacts.events[0]["vmBinding"] as? String == "match" && safeFacts.events[0]["forceRefreshEnabled"] as? Bool == true &&
+                    safeFacts.events[1]["authCheckOutcome"] as? String == "validated" && safeFacts.events[1]["accessTokenPresent"] as? Bool == true &&
+                    safeFacts.events[2]["target"] as? String == "vm-gateway" && !factsText.contains(secret),
+                    "Exported gateway facts must be fixed classifications without VM, token, URL, or host values")
         let history = AuthDiagnostics()
         for status in 200..<270 { history.record(["event": "native_auth", "stage": "restart", "status": status]) }
         try require(history.events.count == 64 && history.events.first?["status"] as? Int == 206 &&

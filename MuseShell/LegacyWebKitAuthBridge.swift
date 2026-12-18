@@ -45,7 +45,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
 
     private func trace(_ url: URL?, result: String, reason: String? = nil, started: TimeInterval? = nil,
                        status: Int? = nil, code: Int? = nil, usageSettings: Bool = false,
-                       mime: String? = nil, bytes: Int? = nil) {
+                       mime: String? = nil, bytes: Int? = nil, requestBody: Data? = nil, responseBody: Data? = nil) {
         let route = usageSettings ? "usage-settings" : AuthDiagnostics.safeRoute(url)
         let stage = usageSettings ? "usage-settings" : AuthDiagnostics.requestStage(url)
         var event: [String: Any] = ["event": "auth_bridge", "route": route, "stage": stage, "result": result]
@@ -56,6 +56,12 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         if let mime { event["mime"] = AuthDiagnostics.mime(mime) }
         if let bytes { event["bytes"] = bytes }
         if let started { event["elapsedMs"] = min(120_000, max(0, Int((ProcessInfo.processInfo.systemUptime - started) * 1000))) }
+        if let requestBody {
+            for (key, value) in AuthDiagnostics.requestFacts(stage: stage, body: requestBody) { event[key] = value }
+        }
+        if let responseBody, let status {
+            for (key, value) in AuthDiagnostics.responseFacts(stage: stage, status: status, data: responseBody) { event[key] = value }
+        }
         diagnostics?.record(event)
     }
 
@@ -135,7 +141,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         let usageSettings = Self.isSettingsPath(url) && bytes == Self.settingsBody
         let currentGeneration = generation
         let started = ProcessInfo.processInfo.systemUptime
-        trace(url, result: "started", usageSettings: usageSettings)
+        trace(url, result: "started", usageSettings: usageSettings, requestBody: bytes)
         jobs[id] = Task { [weak self, weak webView] in
             guard let self, let webView else { replyHandler(nil, "Authentication page closed"); return }
             defer { if self.generation == currentGeneration { self.jobs[id] = nil } }
@@ -198,7 +204,8 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
                 let hidden: Set<String> = ["set-cookie", "set-cookie2", "content-encoding", "content-length", "connection", "transfer-encoding", "keep-alive", "proxy-authenticate", "proxy-authorization", "trailer", "upgrade"]
                 let exposed = responseHeaders.filter { !hidden.contains($0.key.lowercased()) }.map { [$0.key, $0.value] }
                 self.trace(url, result: "finished", started: started, status: http.statusCode,
-                           usageSettings: usageSettings, mime: http.value(forHTTPHeaderField: "Content-Type"), bytes: data.count)
+                           usageSettings: usageSettings, mime: http.value(forHTTPHeaderField: "Content-Type"), bytes: data.count,
+                           responseBody: data)
                 replyHandler(["status": http.statusCode, "statusText": "", "url": url.absoluteString, "headers": exposed, "body": data.base64EncodedString()], nil)
             } catch {
                 let failure = error as NSError

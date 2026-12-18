@@ -19,9 +19,11 @@ async function main() {
     const requestBody = Buffer.concat(chunks).toString();
     const rootSettingsAction = req.url === '/' && requestBody === '["settings"]';
     const forbiddenAction = req.url.startsWith('/thread/');
-    res.writeHead(req.url.startsWith('/api/hatch/token') ? 401 : forbiddenAction ? 403 : 201, {'Content-Type':rootSettingsAction ? 'text/x-component' : 'application/json'});
+    const authCheckError = req.url.startsWith('/api/auth/check') && requestBody === 'http-error-with-ok';
+    res.writeHead(req.url.startsWith('/api/hatch/token') || authCheckError ? 401 : forbiddenAction ? 403 : 201, {'Content-Type':rootSettingsAction ? 'text/x-component' : 'application/json'});
     const tokenError = requestBody === 'unknown-code' ? 'forbidden' : 'hatch_vm_auth_no_match';
-    res.end(rootSettingsAction ? '0:"fixture-flight"\n' : JSON.stringify(req.url.startsWith('/api/hatch/token') ? {code:tokenError,private:secret} : forbiddenAction ? {error:secret,private:secret} : {csrf_token:secret,private:secret}));
+    const authCheckBody = authCheckError ? {ok:true,outcome:'validated',access_token:secret,private:secret} : {ok:true,outcome:'validated',access_token:secret,private:secret};
+    res.end(rootSettingsAction ? '0:"fixture-flight"\n' : JSON.stringify(req.url.startsWith('/api/hatch/token') ? {code:tokenError,private:secret} : forbiddenAction ? {error:secret,private:secret} : req.url.startsWith('/api/auth/check') ? authCheckBody : {csrf_token:secret,private:secret}));
   });
   server.on('upgrade', (req, socket) => {
     const accept = crypto.createHash('sha1').update(req.headers['sec-websocket-key']+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
@@ -62,7 +64,17 @@ async function main() {
     await settle();
     assert.ok(received.includes('/api/auth/native/restart'),'Real request must precede the diagnostic assertion');
     assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='restart' && e.status===201),'Production installation order must observe a bridged restart response');
-    const denied=await context.fetch(origin+'/api/hatch/token',{method:'POST',body:secret});
+    const checked=await context.fetch(origin+'/api/auth/check',{method:'POST',body:'{}'});
+    assert.equal(checked.status,201);
+    await settle();
+    assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='auth-check' && e.authCheckOK===true && e.authCheckOutcome==='validated' && e.accessTokenType==='string' && e.accessTokenPresent===true),'A successful auth-check must report only fixed business facts and token presence');
+    const misleading=await context.fetch(origin+'/api/auth/check',{method:'POST',body:'http-error-with-ok'});
+    assert.equal(misleading.status,401);
+    await settle();
+    assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='auth-check' && e.status===401 && e.authCheckOutcome==='http-error' && e.authCheckOK===undefined && e.accessTokenPresent===undefined),'An HTTP error must never be reported as a successful auth-check from its body alone');
+    const vmName=secret;
+    const tokenBody=JSON.stringify({vmAddress:'wss://'+vmName+'.metaaivm.com/',vmName,force_refresh:true});
+    const denied=await context.fetch(origin+'/api/hatch/token',{method:'POST',body:tokenBody});
     assert.equal(denied.status,401);assert.equal((await denied.json()).private,secret);
     await settle();
     assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.result==='started'),'Token request start must be visible');
@@ -128,8 +140,8 @@ async function main() {
       socket.addEventListener('close',resolve,{once:true});
       socket.addEventListener('error',reject,{once:true});
     });
-    assert.ok(events.some(e=>e.event==='websocket' && e.result==='opened'),'Real WebSocket open must be visible');
-    assert.ok(events.some(e=>e.event==='websocket' && e.result==='closed' && e.code===1000),'Real WebSocket close must be visible');
+    assert.ok(events.some(e=>e.event==='websocket' && e.result==='opened' && e.target==='other'),'Real WebSocket open must expose only a fixed target category');
+    assert.ok(events.some(e=>e.event==='websocket' && e.result==='closed' && e.code===1000 && e.target==='other'),'Real WebSocket close code and fixed target category must be visible');
     assert.ok(!JSON.stringify(events).includes(secret),'No body, URL query, WebSocket message or error string may enter events');
     console.log('PASS: production observer order, settings 403 classification, token failure/timing, and private diagnostics');
   } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

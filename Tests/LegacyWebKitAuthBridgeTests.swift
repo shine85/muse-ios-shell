@@ -34,12 +34,16 @@ struct LegacyWebKitAuthBridgeTests {
                     return (200, ["Set-Cookie": "fixture_cancel=must-not-write; Path=/; HttpOnly"], Data("{}".utf8))
                 }
                 if path == "/api/auth/check" {
+                    if String(data: request.httpBody ?? Data(), encoding: .utf8) == "auth-facts" {
+                        return (200, ["Content-Type":"application/json"], Data("{\"ok\":true,\"outcome\":\"validated\",\"access_token\":\"PRIVATE_CANARY_TOKEN\"}".utf8))
+                    }
                     let cookie = request.value(forHTTPHeaderField: "Cookie") ?? ""
                     let body = try JSONSerialization.data(withJSONObject: ["cookie": cookie, "body": String(data: request.httpBody ?? Data(), encoding: .utf8) ?? "", "origin": request.value(forHTTPHeaderField: "Origin") ?? ""])
                     return (200, ["Content-Type": "application/json"], body)
                 }
                 if path == "/api/hatch/token" {
-                    if String(data: request.httpBody ?? Data(), encoding: .utf8) == "vm-mismatch" {
+                    let requestBody = String(data: request.httpBody ?? Data(), encoding: .utf8) ?? ""
+                    if requestBody == "vm-mismatch" || requestBody.contains("fixture-vm") {
                         return (401, ["Content-Type":"application/json"], Data("{\"code\":\"hatch_vm_auth_no_match\"}".utf8))
                     }
                     return (403, ["Content-Type": "application/json", "Set-Cookie": "fixture_auth=; Max-Age=0; Path=/; HttpOnly"], Data("{\"error\":\"fixture-denied\"}".utf8))
@@ -114,6 +118,19 @@ struct LegacyWebKitAuthBridgeTests {
                       "A page-world navigator change must not replace WebKit's isolated UA")
             try check(usedNativeWakeTransport, "Actual WK wake request must use the native compatibility transport")
             try check(wake?["status"] as? Int == 200 && wake?["preserved"] as? Bool == true, "Actual WK wake request must receive metadata and preserve its bytes")
+            _ = try await driver.run("return (await fetch('/api/auth/check',{method:'POST',body:'auth-facts'})).status;")
+            try await Task.sleep(nanoseconds: 50_000_000)
+            try check(driver.diagnostics.events.contains { $0["event"] as? String == "auth_bridge" && $0["stage"] as? String == "auth-check" && $0["result"] as? String == "finished" && $0["authCheckOK"] as? Bool == true && $0["authCheckOutcome"] as? String == "validated" && $0["accessTokenPresent"] as? Bool == true }, "Real WK auth-check response must export fixed business facts only")
+            try check(!String(describing: driver.diagnostics.events).contains("PRIVATE_CANARY_TOKEN"), "Auth-check response token must never enter native diagnostics")
+            let tokenShape = try await driver.run("""
+                const vmName = 'fixture-vm';
+                const response = await fetch('/api/hatch/token',{method:'POST',body:JSON.stringify({vmAddress:'wss://'+vmName+'.metaaivm.com/',vmName,force_refresh:true})});
+                return response.status;
+                """) as? Int
+            try check(tokenShape == 401, "Token mismatch fixture must preserve Muse's actual HTTP failure")
+            try await Task.sleep(nanoseconds: 50_000_000)
+            try check(driver.diagnostics.events.contains { $0["event"] as? String == "auth_bridge" && $0["stage"] as? String == "hatch-token" && $0["result"] as? String == "started" && $0["vmBinding"] as? String == "match" && $0["forceRefreshEnabled"] as? Bool == true }, "Real WK bridge must export token request shape without VM identifiers")
+            try check(!String(describing: driver.diagnostics.events).contains("fixture-vm"), "Token request VM identity must never enter native diagnostics")
             let usageSettings = try await driver.run("""
                 const response = await fetch('/', {method:'POST', headers:{
                     'Accept':'text/x-component',
