@@ -325,11 +325,15 @@ final class AuthDiagnostics {
         const method = String(options && options.method || input && input.method || 'GET').toUpperCase();
         const started = performance.now();
         const dispatch = function(usageSettings) {
-          const promise = canUseSettingsBridge && usageSettings
-            ? compatibilityFetch.apply(receiver, args)
-            : pageFetch.apply(receiver, args);
+            const requestRoute = route(input instanceof Request ? input.url : input instanceof URL ? input.href : String(input));
+            const isVMToken = requestRoute === 'hatch-token' && method === 'POST';
+            // Keep VM token acquisition on WKWebView's original transport.
+            // Only the exact usage action is sent through URLSession.
+            const promise = canUseSettingsBridge && usageSettings && !isVMToken
+              ? compatibilityFetch.apply(receiver, args)
+              : pageFetch.apply(receiver, args);
           try {
-            const label = route(typeof input === 'string' || input instanceof URL ? input : input.url);
+            const label = requestRoute;
             if (label === 'other' && !usageSettings) return promise;
             const observedLabel = usageSettings ? 'usage-settings' : label;
             const base = {event:'page_auth',stage:observedLabel.replace(/^native-/,''),route:observedLabel,method:['GET','POST'].includes(method) ? method : 'other',result:'started'};

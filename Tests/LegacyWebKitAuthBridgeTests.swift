@@ -129,8 +129,13 @@ struct LegacyWebKitAuthBridgeTests {
                 """) as? Int
             try check(tokenShape == 401, "Token mismatch fixture must preserve Muse's actual HTTP failure")
             try await Task.sleep(nanoseconds: 50_000_000)
-            try check(driver.diagnostics.events.contains { $0["event"] as? String == "auth_bridge" && $0["stage"] as? String == "hatch-token" && $0["result"] as? String == "started" && $0["vmBinding"] as? String == "match" && $0["forceRefreshEnabled"] as? Bool == true }, "Real WK bridge must export token request shape without VM identifiers")
-            try check(!String(describing: driver.diagnostics.events).contains("fixture-vm"), "Token request VM identity must never enter native diagnostics")
+            let tokenRequests = server.received.filter { $0.httpMethod == "POST" && $0.url?.path == "/api/hatch/token" }
+            try check(tokenRequests.count == 1 && tokenRequests[0].value(forHTTPHeaderField: "User-Agent") == pageUserAgent,
+                      "VM token POST must be sent once by WebKit with its runtime User-Agent")
+            try check(!driver.diagnostics.events.contains { $0["event"] as? String == "auth_bridge" && $0["stage"] as? String == "hatch-token" },
+                      "VM token POST must bypass the native URLSession bridge")
+            try check(driver.diagnostics.events.contains { $0["event"] as? String == "page_auth" && $0["stage"] as? String == "hatch-token" && $0["status"] as? Int == 401 && $0["errorCode"] as? String == "hatch_vm_auth_no_match" },
+                      "WebKit token response must retain safe status and server-error diagnostics")
             let usageSettings = try await driver.run("""
                 const response = await fetch('/', {method:'POST', headers:{
                     'Accept':'text/x-component',
@@ -186,7 +191,7 @@ struct LegacyWebKitAuthBridgeTests {
                       "Both bridged restart POSTs must use WebKit's runtime UA")
             try await Task.sleep(nanoseconds: 50_000_000)
             try check(driver.diagnostics.events.contains { $0["event"] as? String == "page_auth" && $0["stage"] as? String == "restart" && $0["status"] as? Int == 201 }, "Actual production script order must retain bridged restart page diagnostics")
-            try check(driver.diagnostics.events.contains { $0["event"] as? String == "auth_bridge" && $0["stage"] as? String == "hatch-token" && $0["status"] as? Int == 403 && $0["result"] as? String == "finished" && $0["elapsedMs"] != nil }, "Native token HTTP failure and completion duration must be observed")
+            try check(driver.diagnostics.events.contains { $0["event"] as? String == "page_auth" && $0["stage"] as? String == "hatch-token" && $0["status"] as? Int == 403 && $0["elapsedMs"] != nil }, "WebKit token HTTP failure and completion duration must be observed")
             try check(driver.diagnostics.events.contains { $0["reason"] as? String == "headers" && $0["result"] as? String == "rejected" }, "Local forbidden-header rejection must be distinct from network failure")
             try check(driver.diagnostics.events.contains { $0["reason"] as? String == "redirect" && $0["status"] as? Int == 302 }, "Redirect rejection must preserve the observed HTTP status")
             let ws = try await driver.run("""

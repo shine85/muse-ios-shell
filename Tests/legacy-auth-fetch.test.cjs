@@ -6,7 +6,6 @@ const http = require('node:http');
 const vm = require('node:vm');
 const path = require('node:path');
 const sourcePath = path.join(__dirname, '../MuseShell/LegacyWebKitAuthBridge.swift');
-const routes = ['/api/auth/native/restart','/api/auth/native/start','/api/auth/native/send-otp','/api/auth/native/confirm-otp','/api/auth/native/confirm-password','/api/auth/native/two-factor','/api/hatch/token','/api/auth/check','/api/auth/save-account','/api/hatch/stateful-sharing'];
 async function main() {
   const received = [];
   const server = http.createServer(async (req, res) => {
@@ -36,6 +35,7 @@ async function main() {
     const source = fs.readFileSync(sourcePath, 'utf8');
     const script = source.split('static let fetchScript = #"""')[1]?.split('"""#')[0];
     assert.ok(script, 'Production fetch script must be available');
+    const routes = [...source.split('static let routes: Set<String> = [')[1].split(']')[0].matchAll(/"([^"]+)"/g)].map(match => match[1]);
     vm.runInContext(script.replace('__LEGACY_AUTH_ORIGIN__', JSON.stringify(origin)).replace('__LEGACY_AUTH_ROUTES__', JSON.stringify(routes)), context);
     const raw = '{"sample":"字节+/="}';
     const result = await context.fetch(origin + routes[0], { method: 'POST', body: raw, headers: { 'Content-Type': 'application/json' } });
@@ -49,11 +49,20 @@ async function main() {
     await context.fetch(origin + '/api/unrelated', { method: 'POST', body: '{}' });
     await context.fetch(origin + routes[0]);
     assert.equal(bridged, before, 'Other methods/routes must keep original transport');
-    const request = new Request(origin + routes[6], { method: 'POST', body: 'token-byte-fixture' });
-    assert.equal((await context.fetch(request)).status, 201);
+    const tokenRoute = origin + '/api/hatch/token';
+    const tokenCount = received.filter(item => item.path === '/api/hatch/token').length;
+    const tokenBridgeCount = bridged;
+    assert.equal((await context.fetch(tokenRoute, { method:'POST', body:'token-byte-fixture' })).status, 403);
+    assert.equal(bridged, tokenBridgeCount, 'The VM token endpoint must bypass the native URLSession bridge');
+    const request = new Request(tokenRoute, { method: 'POST', body: 'token-request-fixture' });
+    assert.equal((await context.fetch(request)).status, 403);
+    assert.equal(bridged, tokenBridgeCount, 'Request inputs must also keep the VM token endpoint on page fetch');
+    assert.equal(received.filter(item => item.path === '/api/hatch/token').length, tokenCount + 2,
+      'Each VM token request must be sent exactly once through the page transport');
     const abort = new AbortController(); abort.abort();
+    const beforeCancel = bridged;
     await assert.rejects(context.fetch(origin + routes[0], { method: 'POST', body: '{}', signal: abort.signal }), e => e.name === 'AbortError');
-    assert.equal(bridged, before + 1, 'Pre-cancel must not send');
+    assert.equal(bridged, beforeCancel, 'Pre-cancel must not send');
     let cancelled = false;
     const whileReading = new AbortController();
     const stream = new ReadableStream({
@@ -65,7 +74,7 @@ async function main() {
     setTimeout(() => whileReading.abort(), 25);
     await assert.rejects(reading, e => e.name === 'AbortError');
     assert.equal(cancelled,true,'Cancellation must stop the actual request body stream');
-    assert.equal(bridged,before+1,'Body-read cancellation must not send');
+    assert.equal(bridged,beforeCancel,'Body-read cancellation must not send');
     const afterHeaders = new AbortController();
     const abortableResponse = await context.fetch(origin+routes[0],{method:'POST',body:'{}',signal:afterHeaders.signal});
     afterHeaders.abort();

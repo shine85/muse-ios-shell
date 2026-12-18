@@ -12,7 +12,7 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
         "/api/auth/native/restart", "/api/auth/native/start",
         "/api/auth/native/send-otp", "/api/auth/native/confirm-otp",
         "/api/auth/native/confirm-password", "/api/auth/native/two-factor",
-        "/api/hatch/token", "/api/auth/check", "/api/auth/save-account",
+        "/api/auth/check", "/api/auth/save-account",
         "/api/hatch/stateful-sharing", "/api/hatch/vm/wake"
     ]
     private static let settingsBody = Data("[\"settings\"]".utf8)
@@ -89,7 +89,12 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
 
     static func pageScript(origin: URL) -> String {
         let encodedOrigin = String(data: try! JSONSerialization.data(withJSONObject: origin.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/")), options: .fragmentsAllowed), encoding: .utf8)!
-        let encodedRoutes = String(data: try! JSONSerialization.data(withJSONObject: routes.sorted()), encoding: .utf8)!
+        // The VM access-token request must stay on WebKit's own fetch transport.
+        // The observed legacy-device 401 is server-generated and has no safe
+        // client-side recovery; bridging it through URLSession changes transport
+        // semantics without proving the request is equivalent to Safari's.
+        let pageRoutes = routes.subtracting(["/api/hatch/token"]).sorted()
+        let encodedRoutes = String(data: try! JSONSerialization.data(withJSONObject: pageRoutes), encoding: .utf8)!
         return fetchScript.replacingOccurrences(of: "__LEGACY_AUTH_ORIGIN__", with: encodedOrigin)
             .replacingOccurrences(of: "__LEGACY_AUTH_ROUTES__", with: encodedRoutes)
     }
@@ -303,6 +308,8 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
           url = new URL(input instanceof Request ? input.url : String(input), location.href);
           method = String(init && init.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
         } catch (error) { return originalFetch.apply(this, arguments); }
+        if (url.origin === origin && url.pathname === '/api/hatch/token' && method === 'POST')
+          return originalFetch.apply(fetchThis, fetchArguments);
         var settingsCandidate = settingsEnabled && method === 'POST' && url.origin === origin &&
           (url.pathname === '/' || /^\/thread\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(url.pathname)) &&
           !url.search && !url.hash && !(init && typeof init.body === 'string' && init.body !== '["settings"]');
