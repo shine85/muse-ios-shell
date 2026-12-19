@@ -10,7 +10,9 @@ MuseShell 是一个独立开发的 [Muse 网页版](https://muse.ai) iOS 客户�
 2. 在 App 内打开 Muse 登录页，按网页提示登录。如果第三方登录提示 `disallowed_useragent`，可改用网页提供的邮箱登录方式。Safari 的登录状态不会自动同步到 App。
 3. 点悬浮齿轮查看版本号。比如 [build-156](https://github.com/shine85/muse-ios-shell/releases/tag/build-156) 对应 App **1.1.14（124）**。前者是 GitHub 发布编号，括号内是 App 构建号。
 
-当前候选版本为 **1.1.30（140）**。在 iOS 16.0–16.3 上，旧 WebKit 兼容桥只接管精确的 Muse 设置 Server Action：同源根路径或 `/thread/<会话>`、POST、正文 `["settings"]`，并带有 Next action/router/deployment 请求头；原生请求补齐 WebKit 缺失的 `Sec-Fetch-*` 元数据。Muse 页面替换 `fetch` 后，App 会保留页面新传输实现，同时继续让精确设置动作经过兼容桥；普通请求仍交给页面传输。针对报告中 Muse 页面替换 `fetch` 后 token 绕过活跃 wake 等待的问题，兼容层只等待当前仍在进行的 `POST /api/hatch/vm/wake`，随后仍由页面原有 `fetch` 发送 token；wake 完成、失败或取消后释放，最多等待 8 秒。不重试请求，不修改 UA、Cookie 或请求体。主页面遇到可恢复的临时导航失败、内容进程终止，或导航完成却没有任何内容时，App 会自动进行最多两次来源重载，仍失败时显示重试提示。诊断仍只记录固定错误码和状态，不保存请求内容。
+当前候选版本为 **1.1.33（143）**。本版修正错误面板单次重试候选的跨导航竞态：原生端把页面启动 ID 传给重试脚本，脚本执行时再次核对当前文档 ID，避免旧页面的延迟任务误点新页面按钮。重试仍仅针对 Muse“出错了，重试”面板、每页最多一次。它是有限的界面缓解候选，尚未证明 Gateway 1006 是错误原因，也未验证真实 Muse 页面和 iOS 16.2 上的效果。App 不重发认证请求、不修改 UA、Cookie、WebSocket 或请求体，也不做循环刷新。诊断导出不含 URL、请求/响应内容、Cookie、令牌或任意错误文本。
+
+此前 **1.1.30（140）** 在 iOS 16.0–16.3 上，旧 WebKit 兼容桥只接管精确的 Muse 设置 Server Action：同源根路径或 `/thread/<会话>`、POST、正文 `["settings"]`，并带有 Next action/router/deployment 请求头；原生请求补齐 WebKit 缺失的 `Sec-Fetch-*` 元数据。Muse 页面替换 `fetch` 后，App 会保留页面新传输实现，同时继续让精确设置动作经过兼容桥；普通请求仍交给页面传输。针对报告中 Muse 页面替换 `fetch` 后 token 绕过活跃 wake 等待的问题，兼容层只等待当前仍在进行的 `POST /api/hatch/vm/wake`，随后仍由页面原有 `fetch` 发送 token；wake 完成、失败或取消后释放，最多等待 8 秒。不重试请求，不修改 UA、Cookie 或请求体。主页面遇到可恢复的临时导航失败、内容进程终止，或导航完成却没有任何内容时，App 会自动进行最多两次来源重载，仍失败时显示重试提示。
 
 136 针对 build 135 报告中 Muse 返回的 `hatch_vm_auth_no_match`，让旧版 WebKit 不再把 `/api/hatch/token` POST 转交 `URLSession`，保留 WebKit 当前页面传输并继续记录安全状态。此为基于传输差异的候选修复；iOS 27 HAR 只含 Meta HTTPS CONNECT 隧道，不能验证 Muse token 成功请求，本候选是否消除 iOS 16 真机故障仍需安装验证。
 

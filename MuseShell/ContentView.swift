@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct ContentView: View {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var model = WebViewModel()
     @State private var showCookieImport = false
     @State private var showDebug = false
@@ -78,6 +79,16 @@ struct ContentView: View {
             }
         }
         .background(Color(.systemBackground))
+        .onChange(of: scenePhase) { phase in
+            let state: String
+            switch phase {
+            case .active: state = "active"
+            case .inactive: state = "inactive"
+            case .background: state = "background"
+            @unknown default: state = "inactive"
+            }
+            model.recordDiagnosticAppState(state)
+        }
         .background(FilePresentation(model: model).frame(width: 0, height: 0))
     }
 }

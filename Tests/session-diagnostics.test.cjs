@@ -53,9 +53,12 @@ async function main() {
   const bridgeSource = read('LegacyWebKitAuthBridge.swift');
   const routes = [...bridgeSource.split('static let routes: Set<String> = [')[1].split(']')[0].matchAll(/"([^"]+)"/g)].map(match=>match[1]);
   const documentListeners = new Map();
+  const windowListeners = new Map();
+  let visibilityState='visible';
+  const mutationObservers=[];
   let bridgeCalls = 0;
-  const context = {Request,Response,Headers,URL,AbortController,DOMException,Uint8Array,TextDecoder,WebSocket,Proxy,Reflect,btoa,atob,performance,setTimeout,clearTimeout,
-    location:new URL(origin+'/'),fetch,document:{addEventListener(type,listener){documentListeners.set(type,listener);}},console:{error(){}},webkit:{messageHandlers:{
+  const context = {Request,Response,Headers,URL,AbortController,DOMException,Uint8Array,TextDecoder,WebSocket,Proxy,Reflect,btoa,atob,performance,crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,
+    location:new URL(origin+'/'),fetch,document:{visibilityState:'visible',documentElement:null,body:null,addEventListener(type,listener){documentListeners.set(type,listener);}},MutationObserver:class { constructor(callback){this.callback=callback;mutationObservers.push(this);} observe(){} disconnect(){this.disconnected=true;} },addEventListener(type,listener){windowListeners.set(type,listener);},console:{error(){}},webkit:{messageHandlers:{
       shellAuthDiagnostic:{postMessage(event){events.push(event);}},
       shellAuthFetch:{async postMessage(message){
         bridgeCalls += 1;
@@ -73,6 +76,57 @@ async function main() {
   assert.notEqual(bridgeInstall, -1, 'The production compatibility bridge installation must be located');
   const observerFirst = observerInstall < bridgeInstall;
   for (const script of observerFirst ? [observer,bridge] : [bridge,observer]) vm.runInContext(script,context);
+  const boot=events.find(e=>e.event==='page_state' && e.stage==='boot');
+  assert.ok(boot && /^[0-9a-f]{32}$/.test(boot.pageBootId),'Each document must announce a random page-boot correlation ID');
+  assert.equal(context.__museShellPageBootId,boot.pageBootId,'The document retry guard must use the same immutable page-boot ID as diagnostics');
+  const bootIDDescriptor=Object.getOwnPropertyDescriptor(context,'__museShellPageBootId');
+  assert.equal(bootIDDescriptor.writable,false,'Page scripts must not be able to replace the document retry guard ID');
+  assert.equal(bootIDDescriptor.configurable,false,'Page scripts must not be able to redefine the document retry guard ID');
+  assert.ok(Number.isInteger(boot.sinceBootMs) && boot.sinceBootMs>=0 && boot.sinceBootMs<=120000,'The page-boot trace must start on a bounded monotonic-relative clock');
+  assert.equal(boot.visibility,'visible','The trace must record initial document visibility');
+  context.document.visibilityState='hidden';
+  documentListeners.get('visibilitychange')();
+  const hidden=events.at(-1);
+  assert.equal(hidden.event,'page_state');
+  assert.equal(hidden.stage,'visibility');
+  assert.equal(hidden.visibility,'hidden','Visibility changes must be recorded without page data');
+  assert.equal(hidden.pageBootId,boot.pageBootId,'Visibility events must stay on their page-boot trace');
+  context.document.documentElement={};
+  mutationObservers[0].callback([]);
+  assert.equal(mutationObservers.length,2,'When injected before <html>, the observer must wait for the main document root');
+  windowListeners.get('error')({error:{name:'TypeError'},message:secret,filename:secret,lineno:17});
+  windowListeners.get('unhandledrejection')({reason:{name:'NetworkError',message:secret}});
+  const runtimeEvents=events.filter(e=>e.event==='page_runtime');
+  assert.deepEqual(runtimeEvents.map(e=>[e.stage,e.error]),[['error','TypeError'],['unhandled-rejection','NetworkError']], 'Runtime errors must export only fixed error classes');
+  assert.ok(runtimeEvents.every(e=>e.pageBootId===boot.pageBootId && Number.isInteger(e.sinceBootMs)), 'Runtime errors must correlate with the same monotonic page boot');
+  const retryOnlyNode={nodeType:1,parentElement:null,textContent:'\u6587\u4ef6\u4e0b\u8f7d\u5931\u8d25',querySelectorAll(){return [{textContent:'\u91cd\u8bd5'}];}};
+  let retryClicks=0;
+  const retryButton={textContent:'\u91cd\u8bd5',click(){retryClicks+=1;}};
+  const retryNode={nodeType:1,parentElement:null,textContent:'\u51fa\u9519\u4e86',querySelectorAll(){return [retryButton];}};
+  retryNode.parentElement={nodeType:1,parentElement:null,textContent:'',querySelectorAll(){return [];}}; retryNode.parentElement.parentElement=retryNode.parentElement;
+  const retryGenericObserver=mutationObservers[1];
+  retryGenericObserver.callback([{target:retryOnlyNode,addedNodes:[]}]);
+  assert.equal(events.some(e=>e.event==='page_runtime' && e.stage==='muse-error-ui'),false,'A generic retry button without the Muse error heading must not match');
+  const retryConfirmedObserver=mutationObservers[1];
+  retryConfirmedObserver.callback([{target:retryNode,addedNodes:[]}]);
+  assert.ok(events.some(e=>e.event==='page_runtime' && e.stage==='muse-error-ui' && e.result==='visible' && e.pageBootId===boot.pageBootId), 'The visible Muse retry error must be recorded as a privacy-safe marker');
+  assert.equal(embedded(read('AuthDiagnostics.swift'),'private static let pageObserver').includes('somethingwentwrong'),true,'English Muse retry text must be supported');
+  assert.equal(retryOnlyNode.textContent.includes('\u51fa\u9519\u4e86'),false,'Unrelated retry actions must not match the Muse error marker');
+  const retryScript = embedded(read('AuthDiagnostics.swift'),'static let museRetryScript');
+  const nativeRetry = read('WebView.swift').split('private func retryMuseErrorOnce')[1].split('private static func isRecoverableNavigationError')[0];
+  assert.ok(nativeRetry.includes('arguments: ["expectedPageBootId": pageBootID]') && nativeRetry.includes('in: nil, in: .page'), 'Native retry dispatch must pass the validated page ID into the main document world');
+  const retryContext = {document:{querySelectorAll(){return [retryButton];}},window:{__museShellPageBootId:'new-page-boot-id'}};
+  retryButton.parentElement = retryNode;
+  vm.createContext(retryContext);
+  const runRetry = expectedPageBootId => vm.runInContext('Function("expectedPageBootId", '+JSON.stringify(retryScript)+')('+JSON.stringify(expectedPageBootId)+')',retryContext);
+  assert.equal(runRetry('old-page-boot-id'),false,'A retry scheduled for a previous document must not affect the current document');
+  assert.equal(retryClicks,0,'A stale page-boot identifier must never invoke the current page retry action');
+  assert.equal(runRetry('new-page-boot-id'),true,'The native recovery script must invoke only the confirmed Muse retry action for the matching document');
+  assert.equal(retryClicks,1,'The recovery script must invoke the page retry action');
+  retryNode.textContent='下载文件失败';
+  assert.equal(runRetry('new-page-boot-id'),false,'The native recovery script must ignore unrelated retry actions');
+  assert.equal(retryClicks,1,'Unrelated retry actions must not be invoked');
+  assert.ok(!JSON.stringify(events).includes(secret),'Page diagnostics must never export arbitrary exception text, URLs, or page data');
   const settle = () => new Promise(resolve=>setTimeout(resolve,30));
   try {
     const first=await context.fetch(origin+'/api/auth/native/restart',{method:'POST',body:'{}'});
@@ -202,7 +256,7 @@ async function main() {
     assert.ok(events.some(e=>e.event==='websocket' && e.result==='opened' && e.target==='other'),'Real WebSocket open must expose only a fixed target category');
     assert.ok(events.some(e=>e.event==='websocket' && e.result==='closed' && e.code===1000 && e.target==='other'),'Real WebSocket close code and fixed target category must be visible');
     assert.ok(!JSON.stringify(events).includes(secret),'No body, URL query, WebSocket message or error string may enter events');
-    console.log('PASS: production observer order, settings 403 classification, token failure/timing, and private diagnostics');
+  console.log('PASS: boot correlation, error UI marker, settings/token observation, and private diagnostics');
   } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
 }
 main().catch(error=>{console.error(error);process.exitCode=1;}).finally(()=>clearTimeout(timeout));

@@ -22,6 +22,9 @@ struct AuthDiagnosticsTests {
         do {
             try await pageRequestObservation()
             #if !LEGACY_AUTH_DIAGNOSTICS
+            try pageBootCorrelationAndSanitization()
+            #endif
+            #if !LEGACY_AUTH_DIAGNOSTICS
             try nativeSanitizationAndBoundedHistory()
             #endif
             print("PASS: authentication request metadata observed without changing the response")
@@ -161,6 +164,29 @@ struct AuthDiagnosticsTests {
     }
 
     #if !LEGACY_AUTH_DIAGNOSTICS
+    @MainActor
+    private static func pageBootCorrelationAndSanitization() throws {
+        let secret = "CANARY_PAGE_BOOT_SECRET_012345"
+        let diagnostics = AuthDiagnostics()
+        diagnostics.record(["event":"page_state", "stage":"boot", "pageBootId":"0123456789abcdef0123456789abcdef", "sinceBootMs":0, "visibility":"visible"])
+        diagnostics.record(["event":"auth_bridge", "stage":"vm-wake", "result":"started", "elapsedMs":18, "url":secret])
+        diagnostics.record(["event":"page_runtime", "stage":"muse-error-ui", "result":"visible", "message":secret])
+        diagnostics.record(["event":"page_runtime", "stage":"error", "pageBootId":secret, "error":"private error"])
+        let events = diagnostics.events
+        try require(events.count == 4 && events[1]["pageBootId"] as? String == "0123456789abcdef0123456789abcdef" &&
+                    events[2]["pageBootId"] as? String == "0123456789abcdef0123456789abcdef" &&
+                    events[2]["sinceBootMs"] is Int && events[3]["pageBootId"] as? String == "0123456789abcdef0123456789abcdef",
+                    "Native and page events must correlate only to a validated page-boot identifier")
+        let report = diagnostics.export(pageSummary: nil, url: URL(string:"https://muse.ai/"), build:"143")
+        let reportObject = try JSONSerialization.jsonObject(with: Data(report.utf8)) as? [String: Any]
+        try require(reportObject?["diagnosticsVersion"] as? Int == 3 && !report.contains(secret),
+                    "Version 3 export must identify the trace format and exclude attacker-controlled fields")
+        diagnostics.resetPageBoot()
+        diagnostics.record(["event":"navigation", "stage":"return", "result":"finished"])
+        try require(diagnostics.events.last?["pageBootId"] == nil,
+                    "A new document navigation must not inherit the prior page-boot correlation ID")
+    }
+
     @MainActor
     private static func foreignOriginMustNotObserve(script: String) async throws {
         let foreign = try LoopbackHTTPServer { request in

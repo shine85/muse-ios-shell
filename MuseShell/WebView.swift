@@ -60,6 +60,11 @@ final class WebViewModel: ObservableObject {
         webView?.reload()
     }
 
+    func recordDiagnosticAppState(_ state: String) {
+        guard ["active", "inactive", "background"].contains(state) else { return }
+        authDiagnostics.record(["event":"page_state", "stage":"app-state", "appState":state])
+    }
+
     /// Debug helper: fetch the page's JS chunks and look for syntax that
     /// older WebKit cannot parse (class static blocks, import attributes,
     /// regex v flag, using declarations, import.meta.resolve).
@@ -1236,6 +1241,14 @@ struct WebView: UIViewRepresentable {
             if message.name == "shellAuthDiagnostic" {
                 guard message.frameInfo.isMainFrame, let event = message.body as? [String: Any] else { return }
                 model.authDiagnostics.record(event)
+                if event["event"] as? String == "page_state", event["stage"] as? String == "boot" {
+                    gatewayRetryPageBootID = event["pageBootId"] as? String
+                    gatewayRetryUsed = false
+                } else if event["event"] as? String == "page_runtime",
+                          event["stage"] as? String == "muse-error-ui",
+                          event["result"] as? String == "visible" {
+                    retryMuseErrorOnce(for: message.webView, pageBootID: event["pageBootId"] as? String)
+                }
                 return
             }
             guard message.name == "shellDebug", let text = message.body as? String else { return }
@@ -1260,6 +1273,8 @@ struct WebView: UIViewRepresentable {
         weak var refreshControl: UIRefreshControl?
         private var blankRecoveryAttempts = 0
         private var blankRecoveryTask: Task<Void, Never>?
+        private var gatewayRetryPageBootID: String?
+        private var gatewayRetryUsed = false
 
         init(model: WebViewModel) {
             self.model = model
@@ -1591,6 +1606,9 @@ struct WebView: UIViewRepresentable {
             let key = ObjectIdentifier(webView)
             provisionalMainFrameSources[key] = pendingMainFrameSources.removeValue(forKey: key)
             guard webView === model.webView else { return }
+            model.authDiagnostics.resetPageBoot()
+            gatewayRetryPageBootID = nil
+            gatewayRetryUsed = false
             blankRecoveryTask?.cancel()
             authCompatibility?.cancelForNavigation()
         }
@@ -1647,6 +1665,20 @@ struct WebView: UIViewRepresentable {
             model.isLoading = false
             model.errorMessage = "页面没有返回内容，请点“重试”重新加载。"
             refreshControl?.endRefreshing()
+        }
+
+        private func retryMuseErrorOnce(for webView: WKWebView?, pageBootID: String?) {
+            guard let webView, webView === model.webView,
+                  let pageBootID, pageBootID == gatewayRetryPageBootID,
+                  !gatewayRetryUsed else { return }
+            gatewayRetryUsed = true
+            webView.callAsyncJavaScript(AuthDiagnostics.museRetryScript,
+                                        arguments: ["expectedPageBootId": pageBootID],
+                                        in: nil, in: .page) { [weak self] result in
+                guard let self, case .success(let value) = result,
+                      (value as? NSNumber)?.boolValue == true else { return }
+                self.model.authDiagnostics.record(["event":"page_runtime", "stage":"muse-error-ui", "result":"started", "pageBootId":pageBootID])
+            }
         }
 
         private static func isRecoverableNavigationError(_ error: Error) -> Bool {

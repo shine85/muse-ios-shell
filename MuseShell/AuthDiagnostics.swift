@@ -9,9 +9,11 @@ final class AuthDiagnostics {
     private static let limit = 64
     private static let byteLimit = 16_384
     private static let types: Set<String> = ["absent", "null", "string", "empty-string", "array", "object", "number", "boolean"]
+    private var currentPageBootID: String?
+    private var pageBootReceivedAt: TimeInterval?
     private static let labels: [String: Set<String>] = [
-        "event": ["page_auth", "native_auth", "auth_bridge", "websocket", "navigation", "gateway", "handoff"],
-        "stage": ["usage-settings", "restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "bootstrap", "return", "unknown"],
+        "event": ["page_auth", "native_auth", "auth_bridge", "websocket", "navigation", "gateway", "handoff", "page_state", "page_runtime"],
+        "stage": ["usage-settings", "restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "bootstrap", "return", "boot", "visibility", "app-state", "error", "unhandled-rejection", "muse-error-ui", "unknown"],
         "method": ["GET", "POST", "other"],
         "route": ["muse-root", "muse-login", "usage-settings", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "meta-bootstrap", "other", "none"],
         "mime": ["json", "html", "text", "flight", "other", "missing"],
@@ -19,7 +21,7 @@ final class AuthDiagnostics {
         "csrf": types,
         "errorCode": ["hatch_vm_auth_no_match"],
         "flow": ["new", "started", "existing", "other", "absent"],
-        "result": ["response", "headers", "network-error", "submitted", "failed", "started", "finished", "rejected", "connecting", "opened", "closed"],
+        "result": ["response", "headers", "network-error", "submitted", "failed", "started", "finished", "rejected", "connecting", "opened", "closed", "visible"],
         "reason": ["context", "navigation-pending", "invalid-request", "queue-limit", "duplicate-id", "route", "method", "options", "headers", "body", "user-agent", "redirect", "response-limit", "document-changed", "cancelled", "timeout", "network", "blank-page", "content-process-terminated"],
         "error": ["TypeError", "AbortError", "NetworkError", "SecurityError", "SyntaxError", "other"],
         "statusType": types, "typeType": types, "messageType": types,
@@ -28,7 +30,8 @@ final class AuthDiagnostics {
         "vmBinding": ["match", "mismatch", "unknown"],
         "authCheckOutcome": ["validated", "retryable", "unavailable", "http-error", "other", "absent"],
         "target": ["muse", "vm-gateway", "other"],
-        "category": ["network", "unauthorized", "forbidden", "timeout", "other"]
+        "category": ["network", "unauthorized", "forbidden", "timeout", "other"],
+        "visibility": ["visible", "hidden"], "appState": ["active", "inactive", "background"]
     ]
 
     func record(_ event: [String: Any]) {
@@ -39,28 +42,69 @@ final class AuthDiagnostics {
         for (key, values) in Self.labels {
             if let value = event[key] as? String, values.contains(value) { safe[key] = value }
         }
+        if kind == "page_state", event["stage"] as? String == "boot" {
+            if let pageBootID = event["pageBootId"] as? String, Self.isPageBootID(pageBootID) {
+                safe["pageBootId"] = pageBootID
+                currentPageBootID = pageBootID
+                pageBootReceivedAt = ProcessInfo.processInfo.systemUptime
+            } else {
+                currentPageBootID = nil
+                pageBootReceivedAt = nil
+            }
+        } else if let currentPageBootID {
+            safe["pageBootId"] = currentPageBootID
+        }
         for key in ["usageSettings", "authCheckOK", "accessTokenPresent", "forceRefreshEnabled"] {
             if let value = event[key] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() {
                 safe[key] = value.boolValue
             }
         }
-        for key in ["status", "code", "elapsedMs", "bytes"] {
+        for key in ["status", "code", "elapsedMs", "sinceBootMs", "bytes"] {
             if let value = event[key] as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
                value.doubleValue == Double(value.intValue),
-               (key == "status" ? (0...599).contains(value.intValue) : key == "elapsedMs" ? (0...120_000).contains(value.intValue) : key == "bytes" ? (0...1_048_576).contains(value.intValue) : (-100_000...100_000).contains(value.intValue)) {
+                (key == "status" ? (0...599).contains(value.intValue) : key == "elapsedMs" || key == "sinceBootMs" ? (0...120_000).contains(value.intValue) : key == "bytes" ? (0...1_048_576).contains(value.intValue) : (-100_000...100_000).contains(value.intValue)) {
                 safe[key] = value.intValue
             }
         }
         if let value = event["redirected"] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() {
             safe["redirected"] = value.boolValue
         }
+        if safe["sinceBootMs"] == nil, kind != "page_state", let pageBootReceivedAt {
+            safe["sinceBootMs"] = min(120_000, max(0, Int((ProcessInfo.processInfo.systemUptime - pageBootReceivedAt) * 1000)))
+        }
         events.append(safe)
         if events.count > Self.limit { events.removeFirst(events.count - Self.limit) }
+    }
+
+    func resetPageBoot() {
+        currentPageBootID = nil
+        pageBootReceivedAt = nil
     }
 
     static let pageSummaryScript = """
     JSON.stringify({ready: ['loading','interactive','complete'].includes(document.readyState) ? document.readyState : 'unknown', legacyErrorCount: Array.isArray(window.__shellErrors) ? Math.min(window.__shellErrors.length, 999) : 0, fetchObserverActive: window.fetch === window.__shellDiagnosticFetch, compatibilityBridgeInstalled: typeof window.__shellCompatibilityFetch === 'function', websocketObserverActive: window.WebSocket === window.__shellDiagnosticWebSocket})
     """
+
+    static let museRetryScript = #"""
+    if (window.__museShellPageBootId !== expectedPageBootId) return false;
+      function normalize(value) {
+        return String(value || '').replace(/[\s\uFF0C,\u3002.!\uFF01!\uFF1F?:：、]+/g, '').toLowerCase();
+      }
+      const buttons = Array.from(document.querySelectorAll('button,[role="button"]'));
+      for (const button of buttons) {
+        const label = normalize(button.textContent);
+        if (label !== '\u91cd\u8bd5' && label !== 'tryagain') continue;
+        let current = button;
+        for (let depth = 0; current && depth < 4; depth++, current = current.parentElement) {
+          const text = normalize(current.textContent);
+          if (text.length <= 2048 && (text.includes('\u51fa\u9519\u4e86') || text.includes('somethingwentwrong'))) {
+            button.click();
+            return true;
+          }
+        }
+      }
+      return false;
+    """#
 
     func export(pageSummary: String?, url: URL?, build: String) -> String {
         let page = pageSummary?.data(using: .utf8).flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
@@ -70,7 +114,7 @@ final class AuthDiagnostics {
             "ready": ["loading", "interactive", "complete"].contains(ready) ? ready : "unknown",
             "legacyErrorCount": min(max(count, 0), 999), "route": Self.safeRoute(url),
             "build": build.count <= 30 && build.allSatisfy { $0.isNumber || $0 == "." } ? build : "unknown",
-            "diagnosticsVersion": 2, "authDiagnostics": events
+            "diagnosticsVersion": 3, "authDiagnostics": events
         ]
         for key in ["fetchObserverActive", "compatibilityBridgeInstalled", "websocketObserverActive"] {
             if let value = page?[key] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() { report[key] = value.boolValue }
@@ -103,6 +147,11 @@ final class AuthDiagnostics {
         case "/api/hatch/vm/wake": return "vm-wake"
         default: return "other"
         }
+    }
+
+    private static func isPageBootID(_ value: String) -> Bool {
+        guard value.utf8.count == 32 else { return false }
+        return value.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 97 && $0 <= 102) }
     }
 
     static func requestStage(_ url: URL?) -> String {
@@ -221,8 +270,19 @@ final class AuthDiagnostics {
 
     private static let pageObserver = #"""
     if (location.origin !== origin) return;
+    const pageBootStartedAt = performance.now();
+    const pageBootIdBytes = new Uint8Array(16);
+    crypto.getRandomValues(pageBootIdBytes);
+    const pageBootId = Array.prototype.map.call(pageBootIdBytes, function(value) { return value.toString(16).padStart(2, '0'); }).join('');
+    Object.defineProperty(window, '__museShellPageBootId', {value:pageBootId, configurable:false});
     const send = function(event) {
-      try { window.webkit.messageHandlers.shellAuthDiagnostic.postMessage(event); } catch (_) {}
+      try {
+        const safeEvent = Object.assign({}, event, {
+          pageBootId: pageBootId,
+          sinceBootMs: Math.min(120000, Math.max(0, Math.round(performance.now() - pageBootStartedAt)))
+        });
+        window.webkit.messageHandlers.shellAuthDiagnostic.postMessage(safeEvent);
+      } catch (_) {}
     };
     const type = function(value) {
       if (value === undefined) return 'absent';
@@ -231,6 +291,71 @@ final class AuthDiagnostics {
       if (typeof value === 'string') return value ? 'string' : 'empty-string';
       return ['number','boolean','object'].includes(typeof value) ? typeof value : 'object';
     };
+    const fixedErrorClass = function(value) {
+      const name = value && typeof value.name === 'string' ? value.name : '';
+      return ['TypeError','AbortError','NetworkError','SecurityError','SyntaxError'].includes(name) ? name : 'other';
+    };
+    send({event:'page_state',stage:'boot',visibility:document.visibilityState === 'hidden' ? 'hidden' : 'visible'});
+    document.addEventListener('visibilitychange',function() {
+      send({event:'page_state',stage:'visibility',visibility:document.visibilityState === 'hidden' ? 'hidden' : 'visible'});
+    });
+    window.addEventListener('error',function(event) {
+      send({event:'page_runtime',stage:'error',error:fixedErrorClass(event.error)});
+    });
+    window.addEventListener('unhandledrejection',function(event) {
+      send({event:'page_runtime',stage:'unhandled-rejection',error:fixedErrorClass(event.reason)});
+    });
+    let retryMarkerFound = false;
+    let retryObserver = null;
+    const reportRetryMarker = function() {
+      if (retryMarkerFound) return;
+      retryMarkerFound = true;
+      if (retryObserver) retryObserver.disconnect();
+      send({event:'page_runtime',stage:'muse-error-ui',result:'visible'});
+    };
+    const checkRetryMarker = function(node) {
+      let current = node && (node.nodeType === 3 ? node.parentElement : node);
+      for (let depth = 0; current && depth < 4; depth++, current = current.parentElement) {
+        const text = current.textContent;
+        if (typeof text !== 'string' || text.length > 2048) continue;
+        const normalized = text.replace(/[\s\uFF0C,\u3002.!\uFF01!\uFF1F?:：、]+/g, '').toLowerCase();
+        const hasRetryButton = Array.from(current.querySelectorAll ? current.querySelectorAll('button,[role="button"]') : []).some(function(button) {
+          const label = button.textContent;
+          return typeof label === 'string' && (label.replace(/[\s\uFF0C,\u3002.!\uFF01!\uFF1F?:：、]+/g, '').toLowerCase() === '\u91cd\u8bd5' || label.trim().toLowerCase() === 'try again');
+        });
+        if (hasRetryButton && (normalized.includes('\u51fa\u9519\u4e86') || normalized.includes('somethingwentwrong'))) return true;
+      }
+      return false;
+    };
+    const startRetryObserver = function() {
+      if (retryMarkerFound || !document.documentElement || typeof MutationObserver !== 'function') return;
+      if (retryObserver) return;
+      if (checkRetryMarker(document.body)) { reportRetryMarker(); return; }
+      retryObserver = new MutationObserver(function(mutations) {
+        for (const mutation of mutations) {
+          if (checkRetryMarker(mutation.target)) {
+            reportRetryMarker();
+            return;
+          }
+          for (const node of mutation.addedNodes || []) {
+            if (checkRetryMarker(node)) {
+              reportRetryMarker();
+              return;
+            }
+          }
+        }
+      });
+      retryObserver.observe(document.documentElement, {childList:true,characterData:true,subtree:true});
+    };
+    if (document.documentElement) startRetryObserver();
+    else {
+      const rootObserver = new MutationObserver(function() {
+        if (!document.documentElement) return;
+        rootObserver.disconnect();
+        startRetryObserver();
+      });
+      rootObserver.observe(document, {childList:true});
+    }
     const route = function(value) {
       try {
         const url = new URL(value, origin);
