@@ -518,19 +518,10 @@ final class AuthDiagnostics {
       } catch (_) { return false; }
     };
     installFetchObserver();
-    if (typeof window.WebSocket === 'function') {
-      const OriginalWebSocket = window.WebSocket;
-      window.WebSocket = new Proxy(OriginalWebSocket, {construct:function(target,args,newTarget) {
-        const socket = Reflect.construct(target,args,newTarget);
-        const targetKind = socketTarget(args[0]);
-        send({event:'websocket',result:'connecting',target:targetKind});
-        socket.addEventListener('open',function() { send({event:'websocket',result:'opened',target:targetKind}); });
-        socket.addEventListener('error',function() { send({event:'websocket',result:'network-error',target:targetKind}); });
-        socket.addEventListener('close',function(event) { send({event:'websocket',result:'closed',code:event.code,target:targetKind}); });
-        return socket;
-      }});
-      window.__shellDiagnosticWebSocket = window.WebSocket;
-    }
+    // Do not replace window.WebSocket. Older WKWebView versions can alter the
+    // timing and compatibility of a proxied native WebSocket constructor.
+    // Gateway diagnostics continue through the fixed console.error observer.
+    window.__shellDiagnosticWebSocket = window.WebSocket;
     const originalError = console.error;
     console.error = function() {
       try {

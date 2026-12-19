@@ -115,6 +115,11 @@ async function main() {
   const retryScript = embedded(read('AuthDiagnostics.swift'),'static let museRetryScript');
   const nativeRetry = read('WebView.swift').split('private func retryMuseErrorOnce')[1].split('private static func isRecoverableNavigationError')[0];
   assert.ok(nativeRetry.includes('arguments: ["expectedPageBootId": pageBootID]') && nativeRetry.includes('in: nil, in: .page'), 'Native retry dispatch must pass the validated page ID into the main document world');
+  const webViewSource = read('WebView.swift');
+  assert.ok(!webViewSource.includes('gateway-websocket-1006') && !webViewSource.includes('scheduleGatewayRootRecovery'), 'WebSocket diagnostics must not drive speculative page reloads');
+  const diagnosticsSource = read('AuthDiagnostics.swift');
+  assert.ok(!diagnosticsSource.includes('window.WebSocket = new Proxy'), 'Diagnostics must not replace the native WebSocket constructor');
+  assert.ok(diagnosticsSource.includes('window.__shellDiagnosticWebSocket = window.WebSocket'), 'Diagnostics may retain only the native WebSocket identity marker');
   const retryContext = {document:{querySelectorAll(){return [retryButton];}},window:{__museShellPageBootId:'new-page-boot-id'}};
   retryButton.parentElement = retryNode;
   vm.createContext(retryContext);
@@ -253,8 +258,8 @@ async function main() {
       socket.addEventListener('close',resolve,{once:true});
       socket.addEventListener('error',reject,{once:true});
     });
-    assert.ok(events.some(e=>e.event==='websocket' && e.result==='opened' && e.target==='other'),'Real WebSocket open must expose only a fixed target category');
-    assert.ok(events.some(e=>e.event==='websocket' && e.result==='closed' && e.code===1000 && e.target==='other'),'Real WebSocket close code and fixed target category must be visible');
+    assert.equal(context.WebSocket, context.__shellDiagnosticWebSocket, 'Diagnostics must leave the native WebSocket constructor unchanged');
+    assert.ok(!events.some(e=>e.event==='websocket'), 'Non-invasive diagnostics must not add WebSocket listeners to the page constructor');
     assert.ok(!JSON.stringify(events).includes(secret),'No body, URL query, WebSocket message or error string may enter events');
   console.log('PASS: boot correlation, error UI marker, settings/token observation, and private diagnostics');
   } finally {server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

@@ -1247,7 +1247,8 @@ struct WebView: UIViewRepresentable {
                 } else if event["event"] as? String == "page_runtime",
                           event["stage"] as? String == "muse-error-ui",
                           event["result"] as? String == "visible" {
-                    retryMuseErrorOnce(for: message.webView, pageBootID: event["pageBootId"] as? String)
+                    let pageBootID = event["pageBootId"] as? String
+                    retryMuseErrorOnce(for: message.webView, pageBootID: pageBootID)
                 }
                 return
             }
