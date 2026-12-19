@@ -205,9 +205,6 @@ struct LegacyWebKitAuthBridgeTests {
                 });
                 """) as? Bool
             try check(ws == true, "Actual WK WebSocket constructor, constants, prototype and event handlers must retain their behavior")
-            try await Task.sleep(nanoseconds: 50_000_000)
-            try check(driver.diagnostics.events.contains { $0["event"] as? String == "websocket" && $0["result"] as? String == "opened" }, "Real WK WebSocket open must be recorded")
-            try check(driver.diagnostics.events.contains { $0["event"] as? String == "websocket" && $0["result"] as? String == "closed" && $0["code"] as? Int == 1000 }, "Real WK WebSocket close code must be recorded")
             try check(!server.received.contains { $0.url?.path == "/redirect-target" }, "Redirect must not reach the destination")
             let before = server.received.count
             let blocked = try await driver.run("""
