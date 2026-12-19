@@ -317,6 +317,7 @@ final class AuthDiagnostics {
     let pageFetch = window.fetch;
     let diagnosticFetch = null;
     const compatibilityFetch = window.__shellCompatibilityFetch;
+    const waitForCompatibilityWakes = window.__shellWaitForActiveWakes;
     const makeFetchObserver = function(pageFetch) {
       const canUseSettingsBridge = typeof compatibilityFetch === 'function' && pageFetch !== compatibilityFetch;
       return function() {
@@ -331,6 +332,10 @@ final class AuthDiagnostics {
             // Only the exact usage action is sent through URLSession.
             const promise = canUseSettingsBridge && usageSettings && !isVMToken
               ? compatibilityFetch.apply(receiver, args)
+              : canUseSettingsBridge && isVMToken && typeof waitForCompatibilityWakes === 'function'
+                ? waitForCompatibilityWakes(options && Object.prototype.hasOwnProperty.call(options, 'signal')
+                    ? options.signal : input instanceof Request ? input.signal : undefined)
+                    .then(function() { return pageFetch.apply(receiver, args); })
               : pageFetch.apply(receiver, args);
           try {
             const label = requestRoute;

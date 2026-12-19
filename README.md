@@ -10,7 +10,7 @@ MuseShell 是一个独立开发的 [Muse 网页版](https://muse.ai) iOS 客户�
 2. 在 App 内打开 Muse 登录页，按网页提示登录。如果第三方登录提示 `disallowed_useragent`，可改用网页提供的邮箱登录方式。Safari 的登录状态不会自动同步到 App。
 3. 点悬浮齿轮查看版本号。比如 [build-156](https://github.com/shine85/muse-ios-shell/releases/tag/build-156) 对应 App **1.1.14（124）**。前者是 GitHub 发布编号，括号内是 App 构建号。
 
-当前候选版本为 **1.1.29（139）**。在 iOS 16.0–16.3 上，旧 WebKit 兼容桥只接管精确的 Muse 设置 Server Action：同源根路径或 `/thread/<会话>`、POST、正文 `["settings"]`，并带有 Next action/router/deployment 请求头；原生请求补齐 WebKit 缺失的 `Sec-Fetch-*` 元数据。Muse 页面替换 `fetch` 后，App 会保留页面新传输实现，同时继续让精确设置动作经过兼容桥；普通请求仍交给页面传输。针对后台重开时 VM 唤醒与 token 获取的竞态，页面只等待当前仍在进行的 `POST /api/hatch/vm/wake`，wake 完成、失败或取消后立即释放；等待最多 8 秒后自动放行 token，避免再次造成白屏。请求仍只发送一次，不修改 UA、Cookie 或请求体。主页面遇到可恢复的临时导航失败、内容进程终止，或导航完成却没有任何内容时，App 会自动进行最多两次来源重载，仍失败时显示重试提示。诊断仍只记录固定错误码和状态，不保存请求内容。
+当前候选版本为 **1.1.30（140）**。在 iOS 16.0–16.3 上，旧 WebKit 兼容桥只接管精确的 Muse 设置 Server Action：同源根路径或 `/thread/<会话>`、POST、正文 `["settings"]`，并带有 Next action/router/deployment 请求头；原生请求补齐 WebKit 缺失的 `Sec-Fetch-*` 元数据。Muse 页面替换 `fetch` 后，App 会保留页面新传输实现，同时继续让精确设置动作经过兼容桥；普通请求仍交给页面传输。针对报告中 Muse 页面替换 `fetch` 后 token 绕过活跃 wake 等待的问题，兼容层只等待当前仍在进行的 `POST /api/hatch/vm/wake`，随后仍由页面原有 `fetch` 发送 token；wake 完成、失败或取消后释放，最多等待 8 秒。不重试请求，不修改 UA、Cookie 或请求体。主页面遇到可恢复的临时导航失败、内容进程终止，或导航完成却没有任何内容时，App 会自动进行最多两次来源重载，仍失败时显示重试提示。诊断仍只记录固定错误码和状态，不保存请求内容。
 
 136 针对 build 135 报告中 Muse 返回的 `hatch_vm_auth_no_match`，让旧版 WebKit 不再把 `/api/hatch/token` POST 转交 `URLSession`，保留 WebKit 当前页面传输并继续记录安全状态。此为基于传输差异的候选修复；iOS 27 HAR 只含 Meta HTTPS CONNECT 隧道，不能验证 Muse token 成功请求，本候选是否消除 iOS 16 真机故障仍需安装验证。
 
@@ -19,6 +19,8 @@ MuseShell 是一个独立开发的 [Muse 网页版](https://muse.ai) iOS 客户�
 138 移除 137 引入的全局 wake/token 等待门，恢复旧版 WebKit 的原始页面传输行为；针对根导航完成后出现空白页面或 WebKit 内容进程终止，增加最多两次来源重载，连续无内容时给出可见重试提示。
 
 139 将 wake/token 的等待改为当前页面的有界活跃 wake 门：只等待已开始且尚未结束的 VM 唤醒请求，结束、失败、取消后释放；超过 8 秒自动放行 token，避免全局等待导致白屏。该改动不增加请求重试，不改变 UA、Cookie 或请求体，仍需 iOS 16.2 真机验证后台重开和连续使用。
+
+140 修正 Muse 页面替换 `fetch` 后 token 走页面传输、wake 走兼容桥时的并发缺口：token 在页面传输前等待当前活跃 wake，随后仍只通过页面原有 `fetch` 发送一次；保留取消与 8 秒上限，不改请求、UA 或 Cookie。针对 build 139 报告中 wake 进行期间 token 提前收到 403 的时序，仍需 iOS 16.2 真机验证；wake 开始前已经失败的 token 请求不由此修复覆盖。
 
 MuseShell 使用系统 WebKit 默认的浏览器标识，并保留对旧版 iOS 的登录兼容处理。它是第三方项目，网页行为可能与 Safari 有差异。
 

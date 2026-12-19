@@ -310,6 +310,11 @@ final class LegacyWebKitAuthBridge: NSObject, WKScriptMessageHandlerWithReply {
           Promise.all(waits).then(done, done);
         });
       }
+      // Page code can replace fetch after this bridge is installed. Expose only
+      // the bounded wake barrier so the diagnostics wrapper can keep a later
+      // page-owned token fetch behind the same in-flight wake without changing
+      // that fetch's transport, request, or response.
+      window.__shellWaitForActiveWakes = waitForActiveWakes;
       function decorate(response, url, signal) {
         Object.defineProperties(response, {url:{value:url},type:{value:'basic'},redirected:{value:false}});
         var clone = response.clone.bind(response);

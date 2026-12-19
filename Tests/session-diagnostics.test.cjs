@@ -10,13 +10,29 @@ const root = path.join(__dirname, '..');
 const timeout = setTimeout(()=>{console.error('FAIL: session diagnostics exceeded 60 seconds');process.exit(1);},60000);
 const read = name => fs.readFileSync(path.join(root, 'MuseShell', name), 'utf8');
 const embedded = (source, marker) => source.split(marker + ' = #"""')[1].split('"""#')[0];
+async function waitFor(predicate,message) {
+  const deadline=Date.now()+1000;
+  while(Date.now()<deadline) {
+    if(predicate()) return;
+    await new Promise(resolve=>setTimeout(resolve,5));
+  }
+  assert.ok(predicate(),message);
+}
 async function main() {
   const secret = 'PRIVATE_CANARY_SESSION_DIAGNOSTIC';
   const received = [];
+  const tokenObservedDuringWake = [];
+  let wakeFinished = true;
   const server = http.createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     received.push(req.url);
     const requestBody = Buffer.concat(chunks).toString();
+    if (req.url === '/api/hatch/vm/wake') {
+      wakeFinished = false;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      wakeFinished = true;
+    }
+    if (req.url === '/api/hatch/token') tokenObservedDuringWake.push(!wakeFinished);
     const rootSettingsAction = req.url === '/' && requestBody === '["settings"]';
     const forbiddenAction = req.url.startsWith('/thread/');
     const authCheckError = req.url.startsWith('/api/auth/check') && requestBody === 'http-error-with-ok';
@@ -130,23 +146,47 @@ async function main() {
     assert.equal(replacementFetchCalls,0,'A settings Request object must not fall through to the replacement page fetch');
     await settle();
     assert.equal(events.filter(e=>e.event==='page_auth' && e.stage==='usage-settings' && e.status===403).length,settingsResponsesBeforeReplacement+2,'Both replacement-fetch settings responses must be observed');
+    const wakePending = context.__shellCompatibilityFetch(origin+'/api/hatch/vm/wake',{method:'POST',body:'wake-fixture'});
+    await waitFor(()=>received.filter(path=>path==='/api/hatch/vm/wake').length===1,'The existing wake must be in flight before token acquisition starts');
     const tokenReplacementCount = received.filter(path=>path==='/api/hatch/token').length;
     const tokenReplacementBridgeCalls = bridgeCalls;
-    const tokenReplacementStatus = await context.fetch(origin+'/api/hatch/token',{method:'POST',body:tokenBody});
+    const tokenPending = context.fetch(origin+'/api/hatch/token',{method:'POST',body:tokenBody});
+    await wakePending;
+    const tokenReplacementStatus = await tokenPending;
+    assert.equal(tokenObservedDuringWake.at(-1),false,'A page fetch replacement must not let token acquisition bypass an active compatibility wake');
     assert.equal(tokenReplacementStatus.status,401,'VM token POST after page fetch replacement must preserve the server response');
     assert.equal(received.filter(path=>path==='/api/hatch/token').length,tokenReplacementCount+1,'Replaced page fetch must send the token POST exactly once');
     assert.equal(bridgeCalls,tokenReplacementBridgeCalls,'VM token POST after page fetch replacement must stay on the replaced page transport');
     assert.equal(replacementFetchCalls,1,'The current page fetch implementation must own the VM token request');
     await settle();
     assert.ok(events.some(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.status===401 && e.errorCode==='hatch_vm_auth_no_match'),'Token failure after fetch replacement must remain diagnosed');
+    const requestWake = context.__shellCompatibilityFetch(origin+'/api/hatch/vm/wake',{method:'POST',body:'request-wake-fixture'});
+    await new Promise(resolve=>setTimeout(resolve,20));
+    const tokenRequestObjectDuringWake = new Request(origin+'/api/hatch/token',{method:'POST',body:tokenBody});
+    const tokenRequestPending = context.fetch(tokenRequestObjectDuringWake);
+    await requestWake;
+    const tokenRequestResponse = await tokenRequestPending;
+    assert.equal(tokenRequestResponse.status,401,'A token Request object must retain its response after waiting for wake');
+    assert.equal(tokenObservedDuringWake.at(-1),false,'A token Request object must also wait for an active compatibility wake');
+    assert.equal(replacementFetchCalls,2,'A token Request object must stay on the current page transport');
+    const cancelledWake = context.__shellCompatibilityFetch(origin+'/api/hatch/vm/wake',{method:'POST',body:'cancel-fixture'});
+    await waitFor(()=>received.filter(path=>path==='/api/hatch/vm/wake').length===3,'The next wake must be in flight before testing token cancellation');
+    const tokenCountBeforeCancel = received.filter(path=>path==='/api/hatch/token').length;
+    const tokenAbort = new AbortController();
+    const cancelledTokenRequest = new Request(origin+'/api/hatch/token',{method:'POST',body:tokenBody,signal:tokenAbort.signal});
+    const cancelledToken = context.fetch(cancelledTokenRequest);
+    tokenAbort.abort();
+    await assert.rejects(cancelledToken,error=>error.name==='AbortError','Cancelling a token while it waits for wake must reject with AbortError');
+    await cancelledWake;
+    assert.equal(received.filter(path=>path==='/api/hatch/token').length,tokenCountBeforeCancel,'A cancelled token waiting for wake must never reach the server');
     const requestsBeforeUnrelatedReplacementFetch=received.length;
     await context.fetch(origin+'/unrelated',{method:'POST',body:'ordinary'});
     assert.equal(received.length,requestsBeforeUnrelatedReplacementFetch+1,'An unrelated request after replacement must be sent exactly once');
-    assert.equal(replacementFetchCalls,2,'Unrelated requests and the token POST must remain on the page replacement fetch');
+    assert.equal(replacementFetchCalls,3,'Unrelated requests and the token POST must remain on the page replacement fetch');
     const invalidSettingsRequest=new Request(origin+'/thread/123e4567-e89b-12d3-a456-426614174000',{method:'POST',headers:settingsHeaders,body:'["other"]'});
     await context.fetch(invalidSettingsRequest);
-    assert.equal(bridgeCalls,bridgeCallsBeforeReplacement+2,'A non-settings Request body must not enter the native bridge');
-    assert.equal(replacementFetchCalls,3,'A non-settings Request body must keep the page replacement fetch');
+    assert.equal(bridgeCalls,bridgeCallsBeforeReplacement+5,'Only the two settings actions and three wakes may enter the native bridge');
+    assert.equal(replacementFetchCalls,4,'Only the three token POSTs and one unrelated request may use the page replacement fetch');
     await context.fetch(origin+'/api/hatch/token',{method:'POST',body:'unknown-code'});
     await settle();
     const unverified=events.find(e=>e.event==='page_auth' && e.stage==='hatch-token' && e.status===401 && e.errorCode==='forbidden');
