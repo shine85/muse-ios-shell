@@ -13,7 +13,7 @@ final class AuthDiagnostics {
     private var pageBootReceivedAt: TimeInterval?
     private static let labels: [String: Set<String>] = [
         "event": ["page_auth", "native_auth", "auth_bridge", "websocket", "navigation", "gateway", "handoff", "page_state", "page_runtime"],
-        "stage": ["usage-settings", "restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "bootstrap", "return", "boot", "visibility", "app-state", "error", "unhandled-rejection", "muse-error-ui", "unknown"],
+        "stage": ["usage-settings", "restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "bootstrap", "return", "boot", "visibility", "app-state", "error", "unhandled-rejection", "muse-error-ui", "prewarm", "unknown"],
         "method": ["GET", "POST", "other"],
         "route": ["muse-root", "muse-login", "usage-settings", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "meta-bootstrap", "other", "none"],
         "mime": ["json", "html", "text", "flight", "other", "missing"],
@@ -21,7 +21,7 @@ final class AuthDiagnostics {
         "csrf": types,
         "errorCode": ["hatch_vm_auth_no_match"],
         "flow": ["new", "started", "existing", "other", "absent"],
-        "result": ["response", "headers", "network-error", "submitted", "failed", "started", "finished", "rejected", "connecting", "opened", "closed", "visible"],
+        "result": ["response", "headers", "network-error", "submitted", "failed", "started", "finished", "rejected", "connecting", "opened", "closed", "visible", "completed"],
         "reason": ["context", "navigation-pending", "invalid-request", "queue-limit", "duplicate-id", "route", "method", "options", "headers", "body", "user-agent", "redirect", "response-limit", "document-changed", "cancelled", "timeout", "network", "blank-page", "content-process-terminated"],
         "error": ["TypeError", "AbortError", "NetworkError", "SecurityError", "SyntaxError", "other"],
         "statusType": types, "typeType": types, "messageType": types,
@@ -104,6 +104,12 @@ final class AuthDiagnostics {
         }
       }
       return false;
+    """#
+
+    static let prewarmScript = #"""
+    if (typeof window.__museShellPrewarm !== 'function') return false;
+    window.__museShellPrewarm();
+    return true;
     """#
 
     func export(pageSummary: String?, url: URL?, build: String) -> String {
@@ -284,6 +290,32 @@ final class AuthDiagnostics {
         window.webkit.messageHandlers.shellAuthDiagnostic.postMessage(safeEvent);
       } catch (_) {}
     };
+     let prewarmStarted = false;
+     window.__museShellPrewarm = function() {
+       if (prewarmStarted) return false;
+       prewarmStarted = true;
+       return new Promise(function(resolve) {
+         const frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : function(callback) { return setTimeout(callback, 0); };
+         frame(function() {
+           frame(function() {
+             try {
+               const root = document.documentElement;
+               if (root) {
+                 root.getBoundingClientRect();
+                 root.scrollHeight;
+               }
+               if (document.body) document.body.scrollHeight;
+               window.dispatchEvent(new Event('resize'));
+               send({event:'page_runtime',stage:'prewarm',result:'completed'});
+               resolve(true);
+             } catch (_) {
+               send({event:'page_runtime',stage:'prewarm',result:'failed',reason:'context'});
+               resolve(false);
+             }
+           });
+         });
+       });
+     };
     const type = function(value) {
       if (value === undefined) return 'absent';
       if (value === null) return 'null';

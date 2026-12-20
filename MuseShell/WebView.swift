@@ -1274,6 +1274,7 @@ struct WebView: UIViewRepresentable {
         weak var refreshControl: UIRefreshControl?
         private var blankRecoveryAttempts = 0
         private var blankRecoveryTask: Task<Void, Never>?
+        private var pagePrewarmTask: Task<Void, Never>?
         private var gatewayRetryPageBootID: String?
         private var gatewayRetryUsed = false
 
@@ -1574,12 +1575,14 @@ struct WebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if webView === model.webView { pagePrewarmTask?.cancel() }
             if webView === model.webView { authCompatibility?.navigationDidFail() }
             recordNavigationFailure(webView, error: error)
             showError(error)
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if webView === model.webView { pagePrewarmTask?.cancel() }
             if webView === model.webView { authCompatibility?.navigationDidFail() }
             recordNavigationFailure(webView, error: error)
             if webView === model.webView, Self.isRecoverableNavigationError(error) {
@@ -1599,6 +1602,7 @@ struct WebView: UIViewRepresentable {
                 model.isLoading = false
                 refreshControl?.endRefreshing()
             }
+            schedulePagePrewarm(webView)
             scheduleBlankPageCheck(webView)
         }
 
@@ -1610,6 +1614,7 @@ struct WebView: UIViewRepresentable {
             model.authDiagnostics.resetPageBoot()
             gatewayRetryPageBootID = nil
             gatewayRetryUsed = false
+            pagePrewarmTask?.cancel()
             blankRecoveryTask?.cancel()
             authCompatibility?.cancelForNavigation()
         }
@@ -1624,6 +1629,7 @@ struct WebView: UIViewRepresentable {
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             guard webView === model.webView else { return }
+            pagePrewarmTask?.cancel()
             model.authDiagnostics.record(["event": "navigation", "stage": "return", "route": "muse-root",
                                           "result": "failed", "reason": "content-process-terminated"])
             recoverBlankPage(webView, reason: "content-process-terminated")
@@ -1646,6 +1652,21 @@ struct WebView: UIViewRepresentable {
                     }
                     self.recoverBlankPage(webView, reason: "blank-page")
                 }
+            }
+        }
+
+        private func schedulePagePrewarm(_ webView: WKWebView) {
+            guard webView === model.webView, webView.url?.host == "muse.ai" else { return }
+            let expectedURL = webView.url
+            pagePrewarmTask?.cancel()
+            pagePrewarmTask = Task { @MainActor [weak self, weak webView] in
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, let self, let webView,
+                      webView === self.model.webView,
+                      webView.url == expectedURL,
+                      !webView.isLoading else { return }
+                webView.callAsyncJavaScript(AuthDiagnostics.prewarmScript,
+                                            arguments: [:], in: nil, in: .page, completionHandler: nil)
             }
         }
 
