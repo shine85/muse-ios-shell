@@ -1698,7 +1698,7 @@ struct WebView: UIViewRepresentable {
             pagePrewarmTask = Task { @MainActor [weak self, weak webView] in
                 guard let self, let webView else { return }
                 for pulse in 0..<3 {
-                    let delay = pulse == 0 ? 500_000_000 : 1_000_000_000
+                    let delay: UInt64 = pulse == 0 ? 500_000_000 : 1_000_000_000
                     try? await Task.sleep(nanoseconds: delay)
                     guard !Task.isCancelled else { return }
                     var ready = false
