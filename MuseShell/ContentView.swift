@@ -15,7 +15,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            WebView(url: homeURL, model: model)
+            WebView(url: homeURL, model: model, isAppActive: scenePhase == .active)
                 .ignoresSafeArea(edges: .bottom)
 
             GeometryReader { geo in

@@ -53,12 +53,13 @@ async function main() {
   const bridgeSource = read('LegacyWebKitAuthBridge.swift');
   const routes = [...bridgeSource.split('static let routes: Set<String> = [')[1].split(']')[0].matchAll(/"([^"]+)"/g)].map(match=>match[1]);
   const documentListeners = new Map();
+  const dispatchDocumentEvent = (type,event={}) => (documentListeners.get(type) || []).forEach(listener=>listener(event));
   const windowListeners = new Map();
   let visibilityState='visible';
   const mutationObservers=[];
   let bridgeCalls = 0;
   const context = {Request,Response,Headers,URL,AbortController,DOMException,Uint8Array,TextDecoder,WebSocket,Proxy,Reflect,btoa,atob,performance,crypto:require('node:crypto').webcrypto,setTimeout,clearTimeout,
-    location:new URL(origin+'/'),fetch,document:{visibilityState:'visible',documentElement:null,body:null,addEventListener(type,listener){documentListeners.set(type,listener);}},MutationObserver:class { constructor(callback){this.callback=callback;mutationObservers.push(this);} observe(){} disconnect(){this.disconnected=true;} },addEventListener(type,listener){windowListeners.set(type,listener);},console:{error(){}},webkit:{messageHandlers:{
+    location:new URL(origin+'/'),fetch,document:{visibilityState:'visible',documentElement:null,body:null,addEventListener(type,listener){documentListeners.set(type,[...(documentListeners.get(type)||[]),listener]);}},MutationObserver:class { constructor(callback){this.callback=callback;mutationObservers.push(this);} observe(){} disconnect(){this.disconnected=true;} },addEventListener(type,listener){windowListeners.set(type,listener);},console:{error(){}},webkit:{messageHandlers:{
       shellAuthDiagnostic:{postMessage(event){events.push(event);}},
       shellAuthFetch:{async postMessage(message){
         bridgeCalls += 1;
@@ -84,8 +85,13 @@ async function main() {
   assert.equal(bootIDDescriptor.configurable,false,'Page scripts must not be able to redefine the document retry guard ID');
   assert.ok(Number.isInteger(boot.sinceBootMs) && boot.sinceBootMs>=0 && boot.sinceBootMs<=120000,'The page-boot trace must start on a bounded monotonic-relative clock');
   assert.equal(boot.visibility,'visible','The trace must record initial document visibility');
+  dispatchDocumentEvent('pointerdown',{isTrusted:false,type:'pointerdown'});
+  assert.equal(events.some(e=>e.event==='page_interaction'),false,'Synthetic pointer events must not be reported as trusted user interaction');
+  dispatchDocumentEvent('pointerdown',{isTrusted:true,type:'pointerdown'});
+  const trustedInteraction=events.find(e=>e.event==='page_interaction');
+  assert.ok(trustedInteraction && trustedInteraction.trustedInteraction===true && trustedInteraction.input==='pointerdown' && trustedInteraction.pageBootId===boot.pageBootId,'Only a privacy-safe trusted input marker must be correlated with page boot');
   context.document.visibilityState='hidden';
-  documentListeners.get('visibilitychange')();
+  dispatchDocumentEvent('visibilitychange');
   const hidden=events.at(-1);
   assert.equal(hidden.event,'page_state');
   assert.equal(hidden.stage,'visibility');
@@ -101,8 +107,15 @@ async function main() {
   context.document.documentElement = {getBoundingClientRect(){return {width:430,height:873};},scrollHeight:873};
   context.document.body = {scrollHeight:873};
   const prewarmScript = embedded(read('AuthDiagnostics.swift'),'static let prewarmScript');
-  const prewarmResult = vm.runInContext('(function(){'+prewarmScript+'})()', context);
-  assert.equal(prewarmResult, true, 'Native prewarm dispatch must invoke only the page prewarm hook');
+  const runPrewarm = expected => vm.runInContext('(async function(expectedPageBootId){'+prewarmScript+'})('+JSON.stringify(expected)+')', context);
+  const deferredResult = await runPrewarm(boot.pageBootId);
+  assert.equal(deferredResult, 'deferred', 'A hidden document must defer automatic prewarm');
+  assert.ok(events.some(e=>e.event==='page_runtime' && e.stage==='prewarm' && e.result==='deferred' && e.reason==='visibility'),'Hidden-page prewarm must record a fixed deferred marker');
+  context.document.visibilityState='visible';
+  dispatchDocumentEvent('visibilitychange');
+  await Promise.resolve();
+  const prewarmResult = await runPrewarm(boot.pageBootId);
+  assert.equal(prewarmResult, 'already-started', 'A repeated native prewarm dispatch must not run the page hook twice');
   await Promise.resolve();
   assert.equal(resizeEvents, 1, 'Page prewarm must dispatch one resize after two animation frames');
   assert.ok(events.some(e=>e.event==='page_runtime' && e.stage==='prewarm' && e.result==='completed'), 'Page prewarm must record a fixed completion marker');
@@ -133,9 +146,19 @@ async function main() {
   assert.ok(!diagnosticsSource.includes('window.WebSocket = new Proxy'), 'Diagnostics must not replace the native WebSocket constructor');
   assert.ok(diagnosticsSource.includes('window.__shellDiagnosticWebSocket = window.WebSocket'), 'Diagnostics may retain only the native WebSocket identity marker');
   assert.ok(webViewSource.includes('schedulePagePrewarm') && webViewSource.includes('pagePrewarmTask?.cancel()') && webViewSource.includes('500_000_000'), 'Native navigation lifecycle must schedule and cancel the bounded prewarm task');
+  const makeWebView = webViewSource.split('func makeUIView')[1].split('func updateUIView')[0];
+  assert.ok(makeWebView.indexOf('model.webView = webView') < makeWebView.indexOf('setAppActive(isAppActive, for: webView)'), 'The primary WebView identity must be installed before initial active-state prewarm scheduling');
+  const bootHandler = webViewSource.split('if event["event"] as? String == "page_state", event["stage"] as? String == "boot"')[1].split('} else if')[0];
+  assert.ok(bootHandler.includes('schedulePagePrewarm(message.webView)'), 'A late page-boot marker must schedule prewarm after the document identity becomes available');
+  assert.ok(webViewSource.includes('arguments: ["expectedPageBootId": expectedPageBootID]'), 'The prewarm dispatch must pass the validated page ID without re-unwrapping it');
+  const prewarmScheduler = webViewSource.split('private func schedulePagePrewarm')[1].split('private func recoverBlankPage')[0];
+  assert.ok(prewarmScheduler.includes('webView.setNeedsLayout()') && prewarmScheduler.includes('webView.layoutIfNeeded()'), 'Prewarm must flush pending native WebView layout before the page-side layout hook');
+  assert.ok(webViewSource.includes('guard appIsActive') && webViewSource.includes('webView.window != nil') && webViewSource.includes('setAppActive'), 'Prewarm must wait for active app and attached WebView, then retry when app activation updates the representable');
+  assert.ok(webViewSource.includes('in: nil, in: .page) { [weak self, weak webView] result in') && webViewSource.includes('"stage": "prewarm"'), 'Native JavaScript prewarm result must be recorded instead of discarded');
   assert.ok(diagnosticsSource.includes('window.__museShellPrewarm') && diagnosticsSource.includes("stage:'prewarm'"), 'The prewarm hook must stay in the page diagnostic context');
   const prewarmBlock = diagnosticsSource.slice(diagnosticsSource.indexOf('window.__museShellPrewarm = function() {')).split('const type = function')[0];
-  assert.ok(!prewarmBlock.includes('.click()') && !prewarmBlock.includes('fetch(') && !prewarmBlock.includes('pageshow') && !prewarmBlock.includes('visibilitychange'), 'Prewarm must not simulate clicks or trigger business/page lifecycle requests');
+  assert.ok(!prewarmBlock.includes('.click()') && !prewarmBlock.includes('fetch(') && !prewarmBlock.includes('pageshow'), 'Prewarm must not simulate clicks or trigger business/page lifecycle requests');
+  assert.ok(diagnosticsSource.includes("['pointerdown','click'].forEach") && diagnosticsSource.includes('event.isTrusted'), 'Interaction diagnostics must distinguish trusted native user input');
   const retryContext = {document:{querySelectorAll(){return [retryButton];}},window:{__museShellPageBootId:'new-page-boot-id'}};
   retryButton.parentElement = retryNode;
   vm.createContext(retryContext);

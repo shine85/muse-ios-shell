@@ -191,7 +191,7 @@ final class PreviewLayoutTests: XCTestCase {
         }
         defer { server.stop() }
         let model = WebViewModel()
-        let host = UIHostingController(rootView: WebView(url: server.url, model: model).frame(width: 430, height: 873))
+        let host = UIHostingController(rootView: WebView(url: server.url, model: model, isAppActive: true).frame(width: 430, height: 873))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         window.frame = CGRect(x: 0, y: 0, width: 430, height: 873)

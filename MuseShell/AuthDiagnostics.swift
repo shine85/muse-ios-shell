@@ -12,7 +12,7 @@ final class AuthDiagnostics {
     private var currentPageBootID: String?
     private var pageBootReceivedAt: TimeInterval?
     private static let labels: [String: Set<String>] = [
-        "event": ["page_auth", "native_auth", "auth_bridge", "websocket", "navigation", "gateway", "handoff", "page_state", "page_runtime"],
+        "event": ["page_auth", "native_auth", "auth_bridge", "websocket", "navigation", "gateway", "handoff", "page_state", "page_runtime", "page_interaction"],
         "stage": ["usage-settings", "restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "bootstrap", "return", "boot", "visibility", "app-state", "error", "unhandled-rejection", "muse-error-ui", "prewarm", "unknown"],
         "method": ["GET", "POST", "other"],
         "route": ["muse-root", "muse-login", "usage-settings", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "meta-bootstrap", "other", "none"],
@@ -21,8 +21,8 @@ final class AuthDiagnostics {
         "csrf": types,
         "errorCode": ["hatch_vm_auth_no_match"],
         "flow": ["new", "started", "existing", "other", "absent"],
-        "result": ["response", "headers", "network-error", "submitted", "failed", "started", "finished", "rejected", "connecting", "opened", "closed", "visible", "completed"],
-        "reason": ["context", "navigation-pending", "invalid-request", "queue-limit", "duplicate-id", "route", "method", "options", "headers", "body", "user-agent", "redirect", "response-limit", "document-changed", "cancelled", "timeout", "network", "blank-page", "content-process-terminated"],
+        "result": ["response", "headers", "network-error", "submitted", "failed", "started", "finished", "rejected", "connecting", "opened", "closed", "visible", "completed", "deferred", "already-started", "stale"],
+        "reason": ["context", "visibility", "navigation-pending", "invalid-request", "queue-limit", "duplicate-id", "route", "method", "options", "headers", "body", "user-agent", "redirect", "response-limit", "document-changed", "cancelled", "timeout", "network", "blank-page", "content-process-terminated"],
         "error": ["TypeError", "AbortError", "NetworkError", "SecurityError", "SyntaxError", "other"],
         "statusType": types, "typeType": types, "messageType": types,
         "vmAddressType": types, "vmNameType": types, "forceRefreshType": types,
@@ -31,7 +31,8 @@ final class AuthDiagnostics {
         "authCheckOutcome": ["validated", "retryable", "unavailable", "http-error", "other", "absent"],
         "target": ["muse", "vm-gateway", "other"],
         "category": ["network", "unauthorized", "forbidden", "timeout", "other"],
-        "visibility": ["visible", "hidden"], "appState": ["active", "inactive", "background"]
+        "visibility": ["visible", "hidden"], "appState": ["active", "inactive", "background"],
+        "input": ["pointerdown", "click"]
     ]
 
     func record(_ event: [String: Any]) {
@@ -54,7 +55,7 @@ final class AuthDiagnostics {
         } else if let currentPageBootID {
             safe["pageBootId"] = currentPageBootID
         }
-        for key in ["usageSettings", "authCheckOK", "accessTokenPresent", "forceRefreshEnabled"] {
+        for key in ["usageSettings", "authCheckOK", "accessTokenPresent", "forceRefreshEnabled", "trustedInteraction"] {
             if let value = event[key] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() {
                 safe[key] = value.boolValue
             }
@@ -107,9 +108,9 @@ final class AuthDiagnostics {
     """#
 
     static let prewarmScript = #"""
-    if (typeof window.__museShellPrewarm !== 'function') return false;
-    window.__museShellPrewarm();
-    return true;
+    if (window.__museShellPageBootId !== expectedPageBootId) return 'stale';
+    if (typeof window.__museShellPrewarm !== 'function') return 'failed';
+    return await window.__museShellPrewarm();
     """#
 
     func export(pageSummary: String?, url: URL?, build: String) -> String {
@@ -290,14 +291,36 @@ final class AuthDiagnostics {
         window.webkit.messageHandlers.shellAuthDiagnostic.postMessage(safeEvent);
       } catch (_) {}
     };
-     let prewarmStarted = false;
+    let prewarmStarted = false;
+    let prewarmDeferred = false;
+    const deferPrewarm = function() {
+       prewarmDeferred = true;
+       send({event:'page_runtime',stage:'prewarm',result:'deferred',reason:'visibility'});
+     };
      window.__museShellPrewarm = function() {
-       if (prewarmStarted) return false;
+       if (prewarmStarted) return Promise.resolve('already-started');
+       if (document.visibilityState === 'hidden') {
+         if (!prewarmDeferred) deferPrewarm();
+         return Promise.resolve('deferred');
+       }
        prewarmStarted = true;
+       prewarmDeferred = false;
        return new Promise(function(resolve) {
          const frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : function(callback) { return setTimeout(callback, 0); };
          frame(function() {
+           if (document.visibilityState === 'hidden') {
+             prewarmStarted = false;
+             deferPrewarm();
+             resolve('deferred');
+             return;
+           }
            frame(function() {
+             if (document.visibilityState === 'hidden') {
+               prewarmStarted = false;
+               deferPrewarm();
+               resolve('deferred');
+               return;
+             }
              try {
                const root = document.documentElement;
                if (root) {
@@ -307,15 +330,18 @@ final class AuthDiagnostics {
                if (document.body) document.body.scrollHeight;
                window.dispatchEvent(new Event('resize'));
                send({event:'page_runtime',stage:'prewarm',result:'completed'});
-               resolve(true);
+               resolve('completed');
              } catch (_) {
                send({event:'page_runtime',stage:'prewarm',result:'failed',reason:'context'});
-               resolve(false);
+               resolve('failed');
              }
            });
          });
        });
      };
+     document.addEventListener('visibilitychange', function() {
+       if (document.visibilityState === 'visible' && prewarmDeferred) window.__museShellPrewarm();
+     });
     const type = function(value) {
       if (value === undefined) return 'absent';
       if (value === null) return 'null';
@@ -327,6 +353,14 @@ final class AuthDiagnostics {
       const name = value && typeof value.name === 'string' ? value.name : '';
       return ['TypeError','AbortError','NetworkError','SecurityError','SyntaxError'].includes(name) ? name : 'other';
     };
+    const trustedInputSeen = Object.create(null);
+    ['pointerdown','click'].forEach(function(input) {
+      document.addEventListener(input, function(event) {
+        if (!event.isTrusted || trustedInputSeen[input]) return;
+        trustedInputSeen[input] = true;
+        send({event:'page_interaction',input:input,trustedInteraction:true});
+      }, true);
+    });
     send({event:'page_state',stage:'boot',visibility:document.visibilityState === 'hidden' ? 'hidden' : 'visible'});
     document.addEventListener('visibilitychange',function() {
       send({event:'page_state',stage:'visibility',visibility:document.visibilityState === 'hidden' ? 'hidden' : 'visible'});

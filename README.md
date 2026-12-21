@@ -10,7 +10,7 @@ MuseShell 是一个独立开发的 [Muse 网页版](https://muse.ai) iOS 客户�
 2. 在 App 内打开 Muse 登录页，按网页提示登录。如果第三方登录提示 `disallowed_useragent`，可改用网页提供的邮箱登录方式。Safari 的登录状态不会自动同步到 App。
 3. 点悬浮齿轮查看版本号。比如 [build-156](https://github.com/shine85/muse-ios-shell/releases/tag/build-156) 对应 App **1.1.14（124）**。前者是 GitHub 发布编号，括号内是 App 构建号。
 
-当前候选版本为 **1.1.37（147）**。本版不再替换页面的原生 `window.WebSocket` 构造器，避免旧版 WKWebView 的诊断代理影响 Muse Gateway 首次握手；Gateway 错误仍通过固定的 `console.error` 分类记录。页面出现 Muse“出错了，重试”面板时，App 只触发当前页面一次重试。页面完成后，App 会在 500ms 后做一次不发业务请求的布局预热（双 `requestAnimationFrame`、读取根布局并派发一次 `resize`），导航变化会取消预热。该恢复不重发认证请求、不修改 UA、Cookie、WebSocket 或请求体，也不模拟点击、不循环刷新。
+当前候选版本为 **1.1.39（149）**。本版保留 Muse 原生 `window.WebSocket`，并继续通过固定字段记录 Gateway 错误。修正首次激活时主 WebView 身份尚未登记，以及页面启动标记晚于导航完成时预热任务未补排的问题；预热仍只做双帧布局读取和一次 `resize`，不会合成点击或重发业务请求。诊断记录预热结果和首次可信触摸/点击的事件类别及相对时间，用于区分“没有执行预热”和“执行后仍需要真实交互”。这版的 iOS 16.2 真机效果仍待安装验证，不能据本地测试认定已解决。
 
 此前 **1.1.33（143）** 只针对 Muse“出错了，重试”面板执行单次页面按钮重试，并修正跨导航页面 ID 竞态。
 

@@ -575,6 +575,7 @@ final class WebViewModel: ObservableObject {
 struct WebView: UIViewRepresentable {
     let url: URL
     @ObservedObject var model: WebViewModel
+    var isAppActive: Bool = true
 
     func makeCoordinator() -> Coordinator {
         Coordinator(model: model)
@@ -1221,12 +1222,14 @@ struct WebView: UIViewRepresentable {
 
         context.coordinator.observe(webView)
         model.webView = webView
+        context.coordinator.setAppActive(isAppActive, for: webView)
 
         webView.load(URLRequest(url: url))
         return webView
     }
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
+        context.coordinator.setAppActive(isAppActive, for: uiView)
         if uiView.url == nil {
             uiView.load(URLRequest(url: url))
         }
@@ -1244,6 +1247,7 @@ struct WebView: UIViewRepresentable {
                 if event["event"] as? String == "page_state", event["stage"] as? String == "boot" {
                     gatewayRetryPageBootID = event["pageBootId"] as? String
                     gatewayRetryUsed = false
+                    schedulePagePrewarm(message.webView)
                 } else if event["event"] as? String == "page_runtime",
                           event["stage"] as? String == "muse-error-ui",
                           event["result"] as? String == "visible" {
@@ -1275,6 +1279,7 @@ struct WebView: UIViewRepresentable {
         private var blankRecoveryAttempts = 0
         private var blankRecoveryTask: Task<Void, Never>?
         private var pagePrewarmTask: Task<Void, Never>?
+        private var appIsActive = false
         private var gatewayRetryPageBootID: String?
         private var gatewayRetryUsed = false
 
@@ -1496,6 +1501,12 @@ struct WebView: UIViewRepresentable {
             }
         }
 
+        func setAppActive(_ isActive: Bool, for webView: WKWebView) {
+            let becameActive = isActive && !appIsActive
+            appIsActive = isActive
+            if becameActive { schedulePagePrewarm(webView) }
+        }
+
         @objc func handleRefresh(_ sender: UIRefreshControl) {
             Task { @MainActor in
                 blankRecoveryAttempts = 0
@@ -1656,17 +1667,51 @@ struct WebView: UIViewRepresentable {
         }
 
         private func schedulePagePrewarm(_ webView: WKWebView) {
-            guard webView === model.webView, webView.url?.host == "muse.ai" else { return }
+            guard appIsActive, webView === model.webView, webView.url?.host == "muse.ai" else { return }
             let expectedURL = webView.url
             pagePrewarmTask?.cancel()
             pagePrewarmTask = Task { @MainActor [weak self, weak webView] in
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard !Task.isCancelled, let self, let webView,
+                guard let self, let webView else { return }
+                for _ in 0..<20 {
+                    guard !Task.isCancelled, self.appIsActive,
+                          webView === self.model.webView,
+                          webView.url == expectedURL,
+                          !webView.isLoading else { return }
+                    if webView.window != nil { break }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                guard !Task.isCancelled, self.appIsActive,
+                      webView.window != nil,
                       webView === self.model.webView,
                       webView.url == expectedURL,
                       !webView.isLoading else { return }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, self.appIsActive,
+                      webView.window != nil,
+                      webView === self.model.webView,
+                      webView.url == expectedURL,
+                      !webView.isLoading else { return }
+                guard let expectedPageBootID = self.gatewayRetryPageBootID else { return }
+                webView.setNeedsLayout()
+                webView.layoutIfNeeded()
                 webView.callAsyncJavaScript(AuthDiagnostics.prewarmScript,
-                                            arguments: [:], in: nil, in: .page, completionHandler: nil)
+                                            arguments: ["expectedPageBootId": expectedPageBootID], in: nil, in: .page) { [weak self, weak webView] result in
+                    guard let self, let webView,
+                          webView === self.model.webView,
+                          webView.url == expectedURL,
+                          self.gatewayRetryPageBootID == expectedPageBootID else { return }
+                    let resultLabel: String
+                    switch result {
+                    case .success(let value):
+                        resultLabel = (value as? String).flatMap { ["completed", "deferred", "already-started", "stale"].contains($0) ? $0 : nil } ?? "failed"
+                    case .failure:
+                        resultLabel = "failed"
+                    }
+                    var event: [String: Any] = ["event": "page_runtime", "stage": "prewarm", "result": resultLabel]
+                    if resultLabel == "failed" { event["reason"] = "context" }
+                    if resultLabel == "deferred" { event["reason"] = "visibility" }
+                    self.model.authDiagnostics.record(event)
+                }
             }
         }
 
