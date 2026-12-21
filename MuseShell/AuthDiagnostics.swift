@@ -21,7 +21,7 @@ final class AuthDiagnostics {
         "csrf": types,
         "errorCode": ["hatch_vm_auth_no_match"],
         "flow": ["new", "started", "existing", "other", "absent"],
-        "result": ["response", "headers", "network-error", "submitted", "failed", "started", "finished", "rejected", "connecting", "opened", "closed", "visible", "completed", "deferred", "already-started", "stale"],
+        "result": ["response", "headers", "network-error", "submitted", "failed", "timeout", "started", "finished", "rejected", "connecting", "opened", "closed", "visible", "completed", "deferred", "already-started", "exhausted", "stale"],
         "reason": ["context", "visibility", "navigation-pending", "invalid-request", "queue-limit", "duplicate-id", "route", "method", "options", "headers", "body", "user-agent", "redirect", "response-limit", "document-changed", "cancelled", "timeout", "network", "blank-page", "content-process-terminated"],
         "error": ["TypeError", "AbortError", "NetworkError", "SecurityError", "SyntaxError", "other"],
         "statusType": types, "typeType": types, "messageType": types,
@@ -291,34 +291,43 @@ final class AuthDiagnostics {
         window.webkit.messageHandlers.shellAuthDiagnostic.postMessage(safeEvent);
       } catch (_) {}
     };
-    let prewarmStarted = false;
+    let prewarmPass = 0;
+    let prewarmInFlight = false;
+    let prewarmPromise = null;
+    const prewarmLimit = 3;
     let prewarmDeferred = false;
     const deferPrewarm = function() {
        prewarmDeferred = true;
        send({event:'page_runtime',stage:'prewarm',result:'deferred',reason:'visibility'});
      };
      window.__museShellPrewarm = function() {
-       if (prewarmStarted) return Promise.resolve('already-started');
+      if (prewarmInFlight) return prewarmPromise;
        if (document.visibilityState === 'hidden') {
          if (!prewarmDeferred) deferPrewarm();
          return Promise.resolve('deferred');
        }
-       prewarmStarted = true;
+      if (prewarmPass >= prewarmLimit) return Promise.resolve('exhausted');
+      prewarmPass += 1;
+      prewarmInFlight = true;
        prewarmDeferred = false;
-       return new Promise(function(resolve) {
+      prewarmPromise = new Promise(function(resolve) {
+        const finish = function(result) {
+          prewarmInFlight = false;
+          resolve(result);
+        };
          const frame = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : function(callback) { return setTimeout(callback, 0); };
          frame(function() {
            if (document.visibilityState === 'hidden') {
-             prewarmStarted = false;
+            prewarmPass -= 1;
              deferPrewarm();
-             resolve('deferred');
+            finish('deferred');
              return;
            }
            frame(function() {
              if (document.visibilityState === 'hidden') {
-               prewarmStarted = false;
+              prewarmPass -= 1;
                deferPrewarm();
-               resolve('deferred');
+              finish('deferred');
                return;
              }
              try {
@@ -330,14 +339,15 @@ final class AuthDiagnostics {
                if (document.body) document.body.scrollHeight;
                window.dispatchEvent(new Event('resize'));
                send({event:'page_runtime',stage:'prewarm',result:'completed'});
-               resolve('completed');
+                finish('completed');
              } catch (_) {
                send({event:'page_runtime',stage:'prewarm',result:'failed',reason:'context'});
-               resolve('failed');
+                finish('failed');
              }
            });
          });
        });
+      return prewarmPromise;
      };
      document.addEventListener('visibilitychange', function() {
        if (document.visibilityState === 'visible' && prewarmDeferred) window.__museShellPrewarm();

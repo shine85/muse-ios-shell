@@ -1236,6 +1236,31 @@ struct WebView: UIViewRepresentable {
     }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, WKScriptMessageHandlerWithReply {
+        private enum PagePrewarmResult: Equatable {
+            case completed, deferred, exhausted, stale, failed, timeout
+
+            init(value: Any?) {
+                switch value as? String {
+                case "completed": self = .completed
+                case "deferred": self = .deferred
+                case "exhausted": self = .exhausted
+                case "stale": self = .stale
+                default: self = .failed
+                }
+            }
+
+            var label: String {
+                switch self {
+                case .completed: "completed"
+                case .deferred: "deferred"
+                case .exhausted: "exhausted"
+                case .stale: "stale"
+                case .failed: "failed"
+                case .timeout: "timeout"
+                }
+            }
+        }
+
         func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
             if message.name == "shellFileDiagnostic" {
                 if let event = message.body as? [String: Any] { model.fileDiagnostics.record(event) }
@@ -1247,7 +1272,8 @@ struct WebView: UIViewRepresentable {
                 if event["event"] as? String == "page_state", event["stage"] as? String == "boot" {
                     gatewayRetryPageBootID = event["pageBootId"] as? String
                     gatewayRetryUsed = false
-                    schedulePagePrewarm(message.webView)
+                    guard let webView = message.webView else { return }
+                    schedulePagePrewarm(webView)
                 } else if event["event"] as? String == "page_runtime",
                           event["stage"] as? String == "muse-error-ui",
                           event["result"] as? String == "visible" {
@@ -1668,49 +1694,69 @@ struct WebView: UIViewRepresentable {
 
         private func schedulePagePrewarm(_ webView: WKWebView) {
             guard appIsActive, webView === model.webView, webView.url?.host == "muse.ai" else { return }
-            let expectedURL = webView.url
             pagePrewarmTask?.cancel()
             pagePrewarmTask = Task { @MainActor [weak self, weak webView] in
                 guard let self, let webView else { return }
-                for _ in 0..<20 {
-                    guard !Task.isCancelled, self.appIsActive,
-                          webView === self.model.webView,
-                          webView.url == expectedURL,
-                          !webView.isLoading else { return }
-                    if webView.window != nil { break }
-                    try? await Task.sleep(nanoseconds: 50_000_000)
-                }
-                guard !Task.isCancelled, self.appIsActive,
-                      webView.window != nil,
-                      webView === self.model.webView,
-                      webView.url == expectedURL,
-                      !webView.isLoading else { return }
-                try? await Task.sleep(nanoseconds: 500_000_000)
-                guard !Task.isCancelled, self.appIsActive,
-                      webView.window != nil,
-                      webView === self.model.webView,
-                      webView.url == expectedURL,
-                      !webView.isLoading else { return }
-                guard let expectedPageBootID = self.gatewayRetryPageBootID else { return }
-                webView.setNeedsLayout()
-                webView.layoutIfNeeded()
-                webView.callAsyncJavaScript(AuthDiagnostics.prewarmScript,
-                                            arguments: ["expectedPageBootId": expectedPageBootID], in: nil, in: .page) { [weak self, weak webView] result in
-                    guard let self, let webView,
-                          webView === self.model.webView,
-                          webView.url == expectedURL,
+                for pulse in 0..<3 {
+                    let delay = pulse == 0 ? 500_000_000 : 1_000_000_000
+                    try? await Task.sleep(nanoseconds: delay)
+                    guard !Task.isCancelled else { return }
+                    var ready = false
+                    for _ in 0..<40 {
+                        guard !Task.isCancelled, self.appIsActive,
+                              webView === self.model.webView,
+                              webView.url?.host == "muse.ai" else { return }
+                        webView.setNeedsLayout()
+                        webView.layoutIfNeeded()
+                        if !webView.isLoading,
+                           webView.window != nil,
+                           webView.bounds.width > 0,
+                           webView.bounds.height > 0,
+                           self.gatewayRetryPageBootID != nil {
+                            ready = true
+                            break
+                        }
+                        try? await Task.sleep(nanoseconds: 50_000_000)
+                    }
+                    guard ready, let expectedPageBootID = self.gatewayRetryPageBootID else { continue }
+                    let result = await self.awaitPagePrewarmResult(webView, expectedPageBootID: expectedPageBootID)
+                    guard !Task.isCancelled, webView === self.model.webView,
+                          webView.url?.host == "muse.ai",
                           self.gatewayRetryPageBootID == expectedPageBootID else { return }
-                    let resultLabel: String
+                    var event: [String: Any] = ["event": "page_runtime", "stage": "prewarm", "result": result.label]
+                    if result == .failed { event["reason"] = "context" }
+                    if result == .timeout { event["reason"] = "timeout" }
+                    if result == .deferred { event["reason"] = "visibility" }
+                    self.model.authDiagnostics.record(event)
+                    if result == .stale || result == .failed || result == .timeout { return }
+                }
+            }
+        }
+
+        private func awaitPagePrewarmResult(_ webView: WKWebView, expectedPageBootID: String) async -> PagePrewarmResult {
+            await withCheckedContinuation { continuation in
+                var didResume = false
+                var timeoutTask: Task<Void, Never>?
+                let finish: @MainActor (PagePrewarmResult) -> Void = { result in
+                    guard !didResume else { return }
+                    didResume = true
+                    timeoutTask?.cancel()
+                    continuation.resume(returning: result)
+                }
+                webView.callAsyncJavaScript(AuthDiagnostics.prewarmScript,
+                                            arguments: ["expectedPageBootId": expectedPageBootID], in: nil, in: .page) { result in
+                    let resultValue: Any?
                     switch result {
                     case .success(let value):
-                        resultLabel = (value as? String).flatMap { ["completed", "deferred", "already-started", "stale"].contains($0) ? $0 : nil } ?? "failed"
+                        resultValue = value
                     case .failure:
-                        resultLabel = "failed"
+                        resultValue = nil
                     }
-                    var event: [String: Any] = ["event": "page_runtime", "stage": "prewarm", "result": resultLabel]
-                    if resultLabel == "failed" { event["reason"] = "context" }
-                    if resultLabel == "deferred" { event["reason"] = "visibility" }
-                    self.model.authDiagnostics.record(event)
+                    Task { @MainActor in finish(PagePrewarmResult(value: resultValue)) }
+                }
+                timeoutTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 3_000_000_000)
+                    finish(.timeout)
                 }
             }
         }
