@@ -171,6 +171,9 @@ async function main() {
   assert.ok(prewarmScheduler.includes('let result = await self.awaitPagePrewarmResult('), 'The next native prewarm pulse must wait for the current WebKit JavaScript completion');
   assert.ok(webViewSource.includes('private func awaitPagePrewarmResult(') && webViewSource.includes('finish(.timeout)') && webViewSource.includes('withCheckedContinuation'), 'The WebKit completion wait must have a one-shot bounded timeout');
   assert.ok(prewarmScheduler.includes('awaitPagePrewarmResult') && webViewSource.includes('webView.callAsyncJavaScript(AuthDiagnostics.prewarmScript'), 'Native scheduling must route JavaScript dispatch through the awaited completion helper');
+  assert.ok(prewarmScheduler.includes('performNativeActivationPulse(webView, pageBootID: expectedPageBootID)'), 'Native activation must run before the page-side prewarm for each page boot');
+  assert.ok(webViewSource.includes('becomeFirstResponder()') && webViewSource.includes('setContentOffset(offset, animated: false)') && !webViewSource.includes('webView.resignFirstResponder()'), 'Native activation must retain first-responder state and restore the scroll state without synthetic input');
+  assert.ok(webViewSource.includes('nativeActivationPageBootID') && webViewSource.includes('stage": "native-activation"'), 'Native activation must be once per page boot and diagnosed');
   assert.ok(!prewarmScheduler.includes('webView.url == expectedURL'), 'Prewarm must survive same-document history URL changes and rely on page identity instead');
   assert.ok(webViewSource.includes('await self.awaitPagePrewarmResult') && webViewSource.includes('"stage": "prewarm"'), 'Native JavaScript prewarm result must be recorded instead of discarded');
   const prewarmBlock = diagnosticsSource.slice(diagnosticsSource.indexOf('window.__museShellPrewarm = function() {')).split('const type = function')[0];

@@ -13,7 +13,7 @@ final class AuthDiagnostics {
     private var pageBootReceivedAt: TimeInterval?
     private static let labels: [String: Set<String>] = [
         "event": ["page_auth", "native_auth", "auth_bridge", "websocket", "navigation", "gateway", "handoff", "page_state", "page_runtime", "page_interaction"],
-        "stage": ["usage-settings", "restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "bootstrap", "return", "boot", "visibility", "app-state", "error", "unhandled-rejection", "muse-error-ui", "prewarm", "unknown"],
+        "stage": ["usage-settings", "restart", "start", "send-otp", "confirm-otp", "confirm-password", "two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "bootstrap", "return", "boot", "visibility", "app-state", "error", "unhandled-rejection", "muse-error-ui", "prewarm", "native-activation", "unknown"],
         "method": ["GET", "POST", "other"],
         "route": ["muse-root", "muse-login", "usage-settings", "native-restart", "native-start", "native-send-otp", "native-confirm-otp", "native-confirm-password", "native-two-factor", "hatch-token", "auth-check", "save-account", "stateful-sharing", "vm-wake", "meta-bootstrap", "other", "none"],
         "mime": ["json", "html", "text", "flight", "other", "missing"],
@@ -55,7 +55,7 @@ final class AuthDiagnostics {
         } else if let currentPageBootID {
             safe["pageBootId"] = currentPageBootID
         }
-        for key in ["usageSettings", "authCheckOK", "accessTokenPresent", "forceRefreshEnabled", "trustedInteraction"] {
+        for key in ["usageSettings", "authCheckOK", "accessTokenPresent", "forceRefreshEnabled", "trustedInteraction", "becameFirstResponder"] {
             if let value = event[key] as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() {
                 safe[key] = value.boolValue
             }

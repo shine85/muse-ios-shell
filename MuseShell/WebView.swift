@@ -1308,6 +1308,7 @@ struct WebView: UIViewRepresentable {
         private var appIsActive = false
         private var gatewayRetryPageBootID: String?
         private var gatewayRetryUsed = false
+        private var nativeActivationPageBootID: String?
 
         init(model: WebViewModel) {
             self.model = model
@@ -1651,6 +1652,7 @@ struct WebView: UIViewRepresentable {
             model.authDiagnostics.resetPageBoot()
             gatewayRetryPageBootID = nil
             gatewayRetryUsed = false
+            nativeActivationPageBootID = nil
             pagePrewarmTask?.cancel()
             blankRecoveryTask?.cancel()
             authCompatibility?.cancelForNavigation()
@@ -1719,6 +1721,7 @@ struct WebView: UIViewRepresentable {
                         try? await Task.sleep(nanoseconds: 50_000_000)
                     }
                     guard ready, let expectedPageBootID = self.gatewayRetryPageBootID else { continue }
+                    self.performNativeActivationPulse(webView, pageBootID: expectedPageBootID)
                     let result = await self.awaitPagePrewarmResult(webView, expectedPageBootID: expectedPageBootID)
                     guard !Task.isCancelled, webView === self.model.webView,
                           webView.url?.host == "muse.ai",
@@ -1731,6 +1734,27 @@ struct WebView: UIViewRepresentable {
                     if result == .stale || result == .failed || result == .timeout { return }
                 }
             }
+        }
+
+        private func performNativeActivationPulse(_ webView: WKWebView, pageBootID: String) {
+            guard nativeActivationPageBootID != pageBootID,
+                  appIsActive,
+                  webView === model.webView,
+                  webView.window != nil else { return }
+            nativeActivationPageBootID = pageBootID
+
+            webView.setNeedsLayout()
+            webView.layoutIfNeeded()
+            let scrollView = webView.scrollView
+            let offset = scrollView.contentOffset
+            let becameFirstResponder = webView.becomeFirstResponder()
+            scrollView.setContentOffset(offset, animated: false)
+            model.authDiagnostics.record([
+                "event": "page_runtime",
+                "stage": "native-activation",
+                "result": "completed",
+                "becameFirstResponder": becameFirstResponder
+            ])
         }
 
         private func awaitPagePrewarmResult(_ webView: WKWebView, expectedPageBootID: String) async -> PagePrewarmResult {

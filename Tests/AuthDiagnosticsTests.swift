@@ -171,11 +171,14 @@ struct AuthDiagnosticsTests {
         diagnostics.record(["event":"page_state", "stage":"boot", "pageBootId":"0123456789abcdef0123456789abcdef", "sinceBootMs":0, "visibility":"visible"])
         diagnostics.record(["event":"auth_bridge", "stage":"vm-wake", "result":"started", "elapsedMs":18, "url":secret])
         diagnostics.record(["event":"page_runtime", "stage":"muse-error-ui", "result":"visible", "message":secret])
+        diagnostics.record(["event":"page_runtime", "stage":"native-activation", "result":"completed", "becameFirstResponder":true, "resignedFirstResponder":false])
         diagnostics.record(["event":"page_runtime", "stage":"error", "pageBootId":secret, "error":"private error"])
         let events = diagnostics.events
-        try require(events.count == 4 && events[1]["pageBootId"] as? String == "0123456789abcdef0123456789abcdef" &&
+        try require(events.count == 5 && events[1]["pageBootId"] as? String == "0123456789abcdef0123456789abcdef" &&
                     events[2]["pageBootId"] as? String == "0123456789abcdef0123456789abcdef" &&
-                    events[2]["sinceBootMs"] is Int && events[3]["pageBootId"] as? String == "0123456789abcdef0123456789abcdef",
+                    events[2]["sinceBootMs"] is Int &&
+                    events[3]["becameFirstResponder"] as? Bool == true && events[3]["resignedFirstResponder"] == nil &&
+                    events[4]["pageBootId"] as? String == "0123456789abcdef0123456789abcdef",
                     "Native and page events must correlate only to a validated page-boot identifier")
         let report = diagnostics.export(pageSummary: nil, url: URL(string:"https://muse.ai/"), build:"143")
         let reportObject = try JSONSerialization.jsonObject(with: Data(report.utf8)) as? [String: Any]
